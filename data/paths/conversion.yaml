@@ -6,14 +6,14 @@ fields:
     - "$.id"
 
   label:
-    - "$.is_identified_by[?(@.type=='Name')].content"
+    - "$.identified_by[?(@.type=='Name')].content"
     - "?$._label"
 
   identifier: # keyword
     - "$.identified_by[?(@.type=='Identifier')].content"
 
   title: # full-text
-    - "$.is_identified_by[?(@.type=='Name')].content"
+    - "$.identified_by[?(@.type=='Name')].content"
 
   description: []
 

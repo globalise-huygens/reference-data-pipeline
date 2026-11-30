@@ -2298,7 +2298,7 @@ def inventory_to_manifest_jsonld(inventory, manifest_uri: str) -> Dict[str, Any]
                 ],
                 "logo": [
                     {
-                        "id": "https://objectstore.surf.nl/87435b768620494e8e911c83d1997f24:globalise-data/static/img/globalise.png",
+                        "id": "https://id.globalise.nl/hdl:20.500.14722/static/media/globalise.png",
                         "type": "Image",
                         "height": 182,
                         "width": 1200,

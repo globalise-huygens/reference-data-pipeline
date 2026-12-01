@@ -16,7 +16,6 @@ export
 # Default parallel jobs: 6
 NPROCS ?= 6
 MAKEFLAGS += -j$(NPROCS)
-MAKEFLAGS += --output-sync=line
 export PYTHONUNBUFFERED := 1
 
 PYTHON := uv run python

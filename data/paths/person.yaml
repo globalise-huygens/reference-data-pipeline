@@ -48,11 +48,11 @@ facets:
 
   person_occupation: # keyword
     # Follows $.is_social_status_subject_of[*].ascribes_social_status[*].id -> concept (https://id.globalise.nl/hdl:20.500.14722/thesaurus:index/concept-page-1.json)
-    - "$.is_social_status_subject_of[*].ascribes_social_status[?(@.inScheme[*].id contains 'https://id.globalise.nl/hdl:20.500.14722/thesaurus:225cef07-5b8e-4a8b-a141-2471a0cffce8')].id"
+    - "$.is_social_status_subject_of[*].ascribes_social_status[*].id|$.[?(@.inScheme[*].id contains 'https://id.globalise.nl/hdl:20.500.14722/thesaurus:225cef07-5b8e-4a8b-a141-2471a0cffce8')].id"
 
   person_status: # keyword
     # Follows $.is_social_status_subject_of[*].ascribes_social_status[*].id -> concept (https://id.globalise.nl/hdl:20.500.14722/thesaurus:index/concept-page-1.json)
-    - "$.is_social_status_subject_of[*].ascribes_social_status[?(@.inScheme[*].id!='https://id.globalise.nl/hdl:20.500.14722/thesaurus:225cef07-5b8e-4a8b-a141-2471a0cffce8')].id"
+    - "$.is_social_status_subject_of[*].ascribes_social_status[*].id|$.[?(@.inScheme[*].id!='https://id.globalise.nl/hdl:20.500.14722/thesaurus:225cef07-5b8e-4a8b-a141-2471a0cffce8')].id"
 
   person_polity: # keyword
     # Follows $.is_sovereign_of[*] -> sovereign (https://id.globalise.nl/hdl:20.500.14722/sovereign:index/page-1.json) -> exercised_authority_of[*].id -> polity (https://id.globalise.nl/hdl:20.500.14722/polity:index/page-1.json)

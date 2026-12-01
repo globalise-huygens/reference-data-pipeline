@@ -258,31 +258,7 @@
     "moved_by": {
         "@embed": "@always",
         "id": {},
-        "_label": {},
-        "moved_to": {
-            "@embed": "@always",
-            "id": {},
-            "_label": {}
-        },
-        "moved_from": {
-            "@embed": "@always",
-            "id": {},
-            "_label": {}
-        },
-        "timespan": {
-            "@embed": "@always",
-            "id": {},
-            "_label": {},
-            "begin_of_the_begin": {},
-            "end_of_the_end": {}
-        },
-        "referred_to_by": {
-            "@embed": "@always",
-            "id": {},
-            "_label": {},
-            "content": {},
-            "note": {}
-        }
+        "_label": {}
     },
     "referred_to_by": {
         "@embed": "@always",

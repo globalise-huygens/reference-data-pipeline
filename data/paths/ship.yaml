@@ -29,8 +29,9 @@ facets:
     - "$.was_transformed_by[*].took_place_at[*].id"
     - "$.changed_ownership_through[*].took_place_at[*].id"
     - "$.custody_transferred_through[*].took_place_at[*].id"
-    - "$.moved_by[*].moved_from.id"
-    - "$.moved_by[*].moved_to.id"
+    # Follows -> moved_by[*].id -> Voyage (https://id.globalise.nl/hdl:20.500.14722/voyage:index/page-1.json) -> moved_from.id, moved_to.id -> Place (https://id.globalise.nl/hdl:20.500.14722/place:index/page-1.json)
+    - "$.moved_by[*].id|$.moved_from.id"
+    - "$.moved_by[*].id|$.moved_to.id"
 
   date_begin: # date
     - "$.produced_by.timespan.begin_of_the_begin"

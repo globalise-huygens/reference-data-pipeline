@@ -70,7 +70,7 @@ facets:
     - "$.custody_transferred_through[*].intentionally_initiated[*].ascribes_custodian[*].id"
 
   ship_departure: # keyword
-    - "$.moved_by[*].moved_from.id"
+    - "$.moved_by[*].id|$.moved_from.id"
 
   ship_arrival: # keyword
-    - "$.moved_by[*].moved_to.id"
+    - "$.moved_by[*].id|$.moved_to.id"

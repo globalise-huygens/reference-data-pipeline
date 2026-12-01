@@ -214,8 +214,8 @@
                     <target_node>
                         <entity>
                             <type>crm:E55_Type</type>
-                            <instance_generator name="Custom_TypeURI">
-                                <arg name="type_id" type="xpath">text()</arg>
+                            <instance_generator name="Custom_URIorUUID">
+                                <arg name="text" type="xpath">text()</arg>
                             </instance_generator>
                             <label_generator name="Custom_SimpleLabel">
                                 <arg name="label" type="xpath">../Rulership_Type/text()</arg>

@@ -182,7 +182,7 @@ def build_nested_series_member(s) -> Dict[str, Any]:
 
 
 def export_documents(
-    output_dir, gzipped, s3_client, s3_config, annotation_upload_workers=8
+    output_dir, gzipped, s3_client, s3_config, annotation_upload_workers=4
 ):
     if annotation_upload_workers < 1:
         raise ValueError("annotation upload workers must be positive")
@@ -420,8 +420,8 @@ def parse_args():
     parser.add_argument(
         "--annotation-upload-workers",
         type=positive_workers,
-        default=os.environ.get("DOCUMENT_ANNOTATION_UPLOAD_WORKERS", "8"),
-        help="Concurrent S3 uploads for document annotations (default: 8; 1 disables concurrency).",
+        default=os.environ.get("DOCUMENT_ANNOTATION_UPLOAD_WORKERS", "4"),
+        help="Concurrent S3 uploads for document annotations (default: 4; 1 disables concurrency).",
     )
     add_s3_arguments(parser)
     return parser.parse_args()

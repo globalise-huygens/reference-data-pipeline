@@ -339,7 +339,7 @@ def other_replacements(graph: Graph, category: str) -> None:
 
         for reign in rulers2reigns[person_id]:
             reign_uri = URIRef(
-                f"https://id.globalise.nl/hdl:20.500.14722/polity:{reign['id']}"
+                f"https://id.globalise.nl/hdl:20.500.14722/reign:{reign['id']}"
             )
             graph.add((person, PWRO["WP3i_exercised_authority_of"], reign_uri))
             graph.add((reign_uri, RDF.type, PWRO["WE2_Sovereignty"]))

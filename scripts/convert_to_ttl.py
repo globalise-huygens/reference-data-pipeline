@@ -242,7 +242,7 @@ def other_replacements(graph: Graph, category: str) -> None:
         >>> set(g) == expected
         True
         >>> person = URIRef(base + "person:Person_26739")
-        >>> reign = URIRef(base + "polity:Reign_0004")
+        >>> reign = URIRef(base + "reign:Reign_0004")
         >>> person_graph = Graph()
         >>> _ = person_graph.add((person, RDF.type, CRM["E21_Person"]))
         >>> import contextlib, tempfile

@@ -67,7 +67,7 @@ data/input/ship/csv/.stamp data/input/ship/xml/.stamp \
 data/output/ship/rdf/.stamp data/output/ship/ship.ttl \
 data/input/measurement/csv/.stamp data/input/measurement/xml/.stamp \
 data/output/measurement/rdf/.stamp data/output/measurement/measurement.ttl \
-$(addsuffix .stamp,$(addprefix $(S3_DIR)/.,organization place person polity ship measurement thesaurus document catalog)): | links
+$(addsuffix .stamp,$(addprefix $(S3_DIR)/.,organization place person polity ship measurement thesaurus document-csv document-jsonld document-manifests document-collection document catalog)): | links
 
 .PHONY: organization
 organization: $(S3_DIR)/.organization.stamp
@@ -370,12 +370,24 @@ $(S3_DIR)/.thesaurus.stamp: $(THESAURUS_TRIG) $(LINKS_PARQUET)
 # These scripts read directly from a SQLite DB (produced by the separate
 # GLOBALISE document review app) and write final JSON-LD/CSV straight to
 # the S3 output directory, so there is no CSV/XML/X3ML/RDF conversion step.
-$(S3_DIR)/.document.stamp:
+$(S3_DIR)/.document-csv.stamp:
 	@mkdir -p $(S3_DIR)/document $(S3_DIR)/inventory
 	DATABASE_URL=$(DOCUMENTS_DB_URL) $(PYTHON) scripts/document/export_documents_csv.py $(S3_DIR) $(GZIP_FLAG) $(S3_FLAGS)
+	@touch $@
+
+$(S3_DIR)/.document-jsonld.stamp: $(S3_DIR)/.document-csv.stamp
 	DATABASE_URL=$(DOCUMENTS_DB_URL) $(PYTHON) scripts/document/export_documents.py $(S3_DIR) $(GZIP_FLAG) $(S3_FLAGS)
+	@touch $@
+
+$(S3_DIR)/.document-manifests.stamp: $(S3_DIR)/.document-jsonld.stamp
 	DATABASE_URL=$(DOCUMENTS_DB_URL) $(PYTHON) scripts/document/export_manifests.py $(S3_DIR)/inventory $(GZIP_FLAG) $(S3_FLAGS)
+	@touch $@
+
+$(S3_DIR)/.document-collection.stamp: $(S3_DIR)/.document-manifests.stamp
 	DATABASE_URL=$(DOCUMENTS_DB_URL) $(PYTHON) scripts/document/export_collection.py $(S3_DIR)/inventory $(GZIP_FLAG) $(S3_FLAGS)
+	@touch $@
+
+$(S3_DIR)/.document.stamp: $(S3_DIR)/.document-collection.stamp
 	@touch $@
 
 #------------------------------------------------------------
@@ -460,7 +472,7 @@ clean-thesaurus:
 	rm -rf data/output/concept $(S3_DIR)/.thesaurus.stamp $(S3_DIR)/thesaurus
 
 clean-document:
-	rm -rf $(S3_DIR)/.document.stamp $(S3_DIR)/document $(S3_DIR)/inventory $(S3_DIR)/objects
+	rm -rf $(S3_DIR)/.document.stamp $(S3_DIR)/.document-csv.stamp $(S3_DIR)/.document-jsonld.stamp $(S3_DIR)/.document-manifests.stamp $(S3_DIR)/.document-collection.stamp $(S3_DIR)/document $(S3_DIR)/inventory $(S3_DIR)/objects
 
 clean-json:
 	rm -rf $(S3_DIR)/* $(S3_DIR)/.*.stamp data/output/concept

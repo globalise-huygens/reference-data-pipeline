@@ -10,7 +10,6 @@ import logging
 import os
 import sys
 
-import pycountry
 from rdflib import BNode, RDF, RDFS, SKOS, Graph, Literal, Namespace, XSD, URIRef
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -46,6 +45,21 @@ TIMESTAMP_SUFFIXES = {
 }
 
 logging.getLogger("rdflib.term").disabled = True
+
+GEONAMES_BASE = "https://sws.geonames.org/"
+
+
+def _load_geonames_countries() -> dict[str, tuple[str, str]]:
+    """Map ISO alpha-2 codes to (country name, GeoNames ID)."""
+    path = os.path.join(
+        os.path.dirname(os.path.abspath(__file__)), "geonames_countries.tsv"
+    )
+    with open(path, encoding="utf-8") as handle:
+        rows = (line.rstrip("\n").split("\t") for line in handle if line.strip())
+        return {code: (name, geonames_id) for code, name, geonames_id in rows}
+
+
+GEONAMES_COUNTRIES = _load_geonames_countries()
 
 
 def get_default_paths(category: str) -> tuple[str, str]:
@@ -138,7 +152,7 @@ def normalize_dates_to_datetimes(graph: Graph) -> None:
             graph.add((s, p, new_literal))
 
 
-def _replace_uri(graph: Graph, old: URIRef, new: URIRef) -> None:
+def _replace_uri(graph: Graph, old: URIRef | BNode, new: URIRef) -> None:
     triples = set(graph.triples((old, None, None))) | set(
         graph.triples((None, None, old))
     )
@@ -155,10 +169,12 @@ def _replace_uri(graph: Graph, old: URIRef, new: URIRef) -> None:
 
 def add_country_names(graph: Graph) -> None:
     """
-    Add country names from ISO 3166-1 alpha-2 identifiers.
+    Add country names from ISO 3166-1 alpha-2 identifiers and replace blank
+    node country places with their GeoNames URI.
     """
 
-    for place in graph.subjects(RDF.type, CRM["E53_Place"]):
+    replacements: dict[BNode, URIRef] = {}
+    for place in list(graph.subjects(RDF.type, CRM["E53_Place"])):
         if (place, CRM["P2_has_type"], AAT["300387506"]) not in graph:
             continue
 
@@ -173,21 +189,36 @@ def add_country_names(graph: Graph) -> None:
                 code = (
                     str(content).strip().upper() if isinstance(content, Literal) else ""
                 )
-                country = pycountry.countries.get(alpha_2=code)
+                country = GEONAMES_COUNTRIES.get(code)
                 if country is None:
                     logging.warning(
                         "Unknown ISO country code %r for place %s", content, place
                     )
                     continue
 
-                name = Literal(country.name)
-                appellation = BNode()
-                graph.add((place, CRM["P1_is_identified_by"], appellation))
-                graph.add(
-                    (appellation, RDF.type, CRM["E33_E41_Linguistic_Appellation"])
+                country_name, geonames_id = country
+                name = Literal(country_name)
+                has_name = any(
+                    (node, RDF.type, CRM["E33_E41_Linguistic_Appellation"]) in graph
+                    and (node, CRM["P190_has_symbolic_content"], name) in graph
+                    for node in graph.objects(place, CRM["P1_is_identified_by"])
                 )
-                graph.add((appellation, RDFS.label, name))
-                graph.add((appellation, CRM["P190_has_symbolic_content"], name))
+                if not has_name:
+                    appellation = BNode()
+                    graph.add((place, CRM["P1_is_identified_by"], appellation))
+                    graph.add(
+                        (appellation, RDF.type, CRM["E33_E41_Linguistic_Appellation"])
+                    )
+                    graph.add((appellation, RDFS.label, name))
+                    graph.add((appellation, CRM["P190_has_symbolic_content"], name))
+
+                if isinstance(place, BNode):
+                    replacements.setdefault(
+                        place, URIRef(f"{GEONAMES_BASE}{geonames_id}/")
+                    )
+
+    for place, uri in replacements.items():
+        _replace_uri(graph, place, uri)
 
 
 def other_replacements(graph: Graph, category: str) -> None:
@@ -285,11 +316,13 @@ def other_replacements(graph: Graph, category: str) -> None:
         if not isinstance(place, URIRef):
             continue
 
-        uri = str(place)
-        if "place:" not in uri or not any(marker in uri for marker in ship_markers):
+        place_str = str(place)
+        if "place:" not in place_str or not any(
+            marker in place_str for marker in ship_markers
+        ):
             continue
 
-        ship = URIRef(uri.replace("place:", "ship:"))
+        ship = URIRef(place_str.replace("place:", "ship:"))
         _replace_uri(graph, place, ship)
         graph.remove((ship, RDF.type, CRM["E53_Place"]))
         graph.add((ship, RDF.type, CRM["E22_Human-Made_Object"]))
@@ -302,11 +335,11 @@ def other_replacements(graph: Graph, category: str) -> None:
         if not isinstance(place, URIRef):
             continue
 
-        uri = str(place)
-        if "place:" not in uri or "polity" not in uri.lower():
+        place_str = str(place)
+        if "place:" not in place_str or "polity" not in place_str.lower():
             continue
 
-        polity = URIRef(uri.replace("place:", "polity:"))
+        polity = URIRef(place_str.replace("place:", "polity:"))
         _replace_uri(graph, place, polity)
         graph.remove((polity, RDF.type, CRM["E53_Place"]))
         graph.add((polity, RDF.type, AAAO["ZE39_Polity"]))

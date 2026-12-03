@@ -393,8 +393,9 @@ def export_documents_csv(
         translations_parquet: Parquet file with ``filename`` and ``translation``
             columns. The translations of a document's scans are joined with
             the unit separator (``\x1f``) in scan filename order into the
-            ``translation`` column. Every scan contributes an entry; scans
-            without a translation contribute an empty string.
+            ``translation`` column. Each distinct scan contributes one entry,
+            even if multiple document pages reference it; scans without a
+            translation contribute an empty string.
             When the file does not exist, all scan entries are empty.
 
     Examples:
@@ -423,8 +424,10 @@ def export_documents_csv(
         ...     _ = conn.execute("INSERT INTO scan VALUES ('scan-2', 'NL-HaNA_1.04.02_4088_0330', 'Text', 'fra,nld')")
         ...     _ = conn.execute("INSERT INTO page VALUES ('page-1', 'scan-1')")
         ...     _ = conn.execute("INSERT INTO page VALUES ('page-2', 'scan-2')")
+        ...     _ = conn.execute("INSERT INTO page VALUES ('page-3', 'scan-1')")
         ...     _ = conn.execute("INSERT INTO page2document VALUES ('doc-2', 'page-1')")
         ...     _ = conn.execute("INSERT INTO page2document VALUES ('doc-2', 'page-2')")
+        ...     _ = conn.execute("INSERT INTO page2document VALUES ('doc-2', 'page-3')")
         ...     _ = conn.execute("INSERT INTO inventory VALUES ('inv-1', '1234')")
         ...     _ = conn.execute("INSERT INTO settlement VALUES ('loc-1', 'GLOB_1')")
         ...     _ = conn.execute("INSERT INTO settlement VALUES ('loc-2', 'GLOB_2')")
@@ -454,6 +457,10 @@ def export_documents_csv(
         ...     export_documents_csv(out_dir, gzipped=False, database_url=db_file, translations_parquet=tr)
         ...     with open(os.path.join(out_dir, "document", "documents.csv"), newline="") as f:
         ...         print(repr(list(csv.DictReader(f))[1]["translation"]))
+        ...     _ = duckdb.execute(f"COPY (SELECT 'NL-HaNA_1.04.02_4088_0329' AS filename, 'same' AS translation UNION ALL SELECT 'NL-HaNA_1.04.02_4088_0330', 'same') TO '{tr}' (FORMAT PARQUET, OVERWRITE true)")
+        ...     export_documents_csv(out_dir, gzipped=False, database_url=db_file, translations_parquet=tr)
+        ...     with open(os.path.join(out_dir, "document", "documents.csv"), newline="") as f:
+        ...         print(repr(list(csv.DictReader(f))[1]["translation"]))
         ...     tr_partial = os.path.join(tmp_dir, "partial.parquet")
         ...     _ = duckdb.execute(f"COPY (SELECT 'NL-HaNA_1.04.02_4088_0330' AS filename, 'second' || chr(13) || 'part' AS translation) TO '{tr_partial}' (FORMAT PARQUET)")
         ...     export_documents_csv(out_dir, gzipped=False, database_url=db_file, translations_parquet=tr_partial)
@@ -480,6 +487,7 @@ def export_documents_csv(
         Bantam https://id.globalise.nl/hdl:20.500.14722/place:GLOB_2
         '' ''
         'first\\x1fsecond'
+        'same\\x1fsame'
         '\\x1fsecond\\rpart'
         'first\\x1f'
         True
@@ -521,6 +529,11 @@ def export_documents_csv(
             query = f"""
                 WITH translations AS (
                     {translations_source}
+                ),
+                document_scan_ids AS (
+                    SELECT DISTINCT p2d.document_id, p.scan_id
+                    FROM page2document p2d
+                    JOIN page p ON p.id = p2d.page_id
                 ),
                 doc_scans AS (
                     SELECT
@@ -631,9 +644,8 @@ def export_documents_csv(
                 LEFT JOIN doc_languages dl ON dl.document_id = d.id
                 LEFT JOIN document_settlements s ON s.document_id = d.id
                 JOIN document_identification_method m ON m.id = d.method_id
-                LEFT JOIN page2document p2d ON p2d.document_id = d.id
-                LEFT JOIN page p ON p.id = p2d.page_id
-                LEFT JOIN scan ON scan.id = p.scan_id
+                LEFT JOIN document_scan_ids dsi ON dsi.document_id = d.id
+                LEFT JOIN scan ON scan.id = dsi.scan_id
                 LEFT JOIN translations t ON t.filename = scan.filename
                 WHERE d.part_of_id IS NULL AND m.name = 'Segmentation model'
                 ORDER BY d.id, scan.filename

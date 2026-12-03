@@ -29,7 +29,7 @@ fields:
     - "$.was_subject_population_of[*].id|$.had_sovereign[*].id|$.is_appellative_subject_of[*].ascribes_appellation[*].content"
 
 facets:
-  place: # keyword
+  place: # hierarchy
     - "$.is_physical_locative_subject_of[*].ascribes_place[*].id"
 
   date_begin: # date
@@ -40,10 +40,10 @@ facets:
     - "$.was_population_of[*].timespan.end_of_the_end"
     - "$.was_population_of[*].timespan.begin_of_the_end"
 
-  polity_polity_classification: # keyword
+  polity_polity_classification: # hierarchy
     - "$.is_classificatory_subject_of[*].ascribes_classification[*].id"
 
-  polity_dynasty_classification: # keyword
+  polity_dynasty_classification: # hierarchy
     # Follows $.was_subject_population_of[*].id -> rulership: dynasty/*.json & reign/*.json (https://id.globalise.nl/hdl:20.500.14722/sovereignty:index/page-1.json)
     - "$.was_subject_population_of[*].id|$.is_classificatory_subject_of[*].ascribes_classification[*].id"
 
@@ -54,5 +54,5 @@ facets:
     # Follows $.was_subject_population_of[*].id -> rulership: dynasty/*.json (https://id.globalise.nl/hdl:20.500.14722/sovereignty:index/page-1.json)
     - "$.was_subject_population_of[*].id|$.[?(@.classified_as[*].id contains 'http://vocab.getty.edu/aat/300386176')].id|$.is_appellative_subject_of[?(@.classified_as[*].id contains 'http://vocab.getty.edu/aat/300404670')].ascribes_appellation[*].content"
 
-  polity_type: # keyword
+  polity_type: # hierarchy
     - "$.is_classificatory_subject_of[*].ascribes_classification[*].id"

@@ -22,7 +22,7 @@ fields:
   related: []
 
 facets:
-  place: # keyword
+  place: # hierarchy
     - "$.produced_by.took_place_at[*].id"
     - "$.taken_out_of_existence_by.took_place_at[*].id"
     - "$.is_ownership_subject_of[*].has_geographic_scope[*].id"
@@ -59,7 +59,7 @@ facets:
     - "$.moved_by[*].timespan.end_of_the_end"
     - "$.moved_by[*].timespan.begin_of_the_end"
 
-  ship_classification: # keyword
+  ship_classification: # hierarchy
     - "$.is_classificatory_subject_of[*].ascribes_classification[*].id"
 
   ship_owner: # keyword
@@ -69,8 +69,8 @@ facets:
     - "$.changed_ownership_through[*].transferred_title_from[*].id"
     - "$.custody_transferred_through[*].intentionally_initiated[*].ascribes_custodian[*].id"
 
-  ship_departure: # keyword
+  ship_departure: # hierarchy
     - "$.moved_by[*].id|$.moved_from.id"
 
-  ship_arrival: # keyword
+  ship_arrival: # hierarchy
     - "$.moved_by[*].id|$.moved_to.id"

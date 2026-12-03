@@ -20,7 +20,7 @@ fields:
   related: []
 
 facets:
-  place: # keyword
+  place: # hierarchy
     # Follows -> place (https://id.globalise.nl/hdl:20.500.14722/place:index/page-1.json)
     - "$.born.took_place_at[?(@.type=='Place')].id"
     - "$.died.took_place_at[?(@.type=='Place')].id"
@@ -40,17 +40,17 @@ facets:
     - "$.is_social_status_subject_of[*].timespan.end_of_the_end"
     - "$.is_social_status_subject_of[*].timespan.begin_of_the_end"
 
-  person_relation: # keyword
+  person_relation: # hierarchy
     - "$.is_social_relation_subject_of[*].ascribes_social_relation[*].id"
 
-  person_identity: # keyword
+  person_identity: # hierarchy
     - "$.is_classificatory_subject_of[*].ascribes_classification[*].id"
 
-  person_occupation: # keyword
+  person_occupation: # hierarchy
     # Follows $.is_social_status_subject_of[*].ascribes_social_status[*].id -> concept (https://id.globalise.nl/hdl:20.500.14722/thesaurus:index/concept-page-1.json)
     - "$.is_social_status_subject_of[*].ascribes_social_status[*].id|$.[?(@.inScheme[*].id contains 'https://id.globalise.nl/hdl:20.500.14722/thesaurus:225cef07-5b8e-4a8b-a141-2471a0cffce8')].id"
 
-  person_status: # keyword
+  person_status: # hierarchy
     # Follows $.is_social_status_subject_of[*].ascribes_social_status[*].id -> concept (https://id.globalise.nl/hdl:20.500.14722/thesaurus:index/concept-page-1.json)
     - "$.is_social_status_subject_of[*].ascribes_social_status[*].id|$.[?(@.inScheme[*].id!='https://id.globalise.nl/hdl:20.500.14722/thesaurus:225cef07-5b8e-4a8b-a141-2471a0cffce8')].id"
 

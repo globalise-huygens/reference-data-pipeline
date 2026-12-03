@@ -42,7 +42,7 @@ facets:
 
   date_end: []
 
-  concept_scheme: # keyword
+  concept_scheme: # hierarchy
     - "$.topConceptOf[*].id"
     - "$.broader..topConceptOf[*].id"
 

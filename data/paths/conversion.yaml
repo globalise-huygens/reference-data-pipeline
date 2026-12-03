@@ -20,7 +20,7 @@ fields:
   related: []
 
 facets:
-  place: # keyword
+  place: # hierarchy
     - "$.is_event_location_subject_of[*].ascribes_place[*].id"
 
   date_begin: # date
@@ -31,10 +31,10 @@ facets:
     - "$.timespan.end_of_the_end"
     - "$.timespan.begin_of_the_end"
 
-  conversion_unit: # keyword
+  conversion_unit: # hierarchy
     - "$.intentionally_initiated[*].has_exchange_value_subject[*].unit.id"
     - "$.intentionally_initiated[*].ascribes_exchange_value_equivalent[*].unit.id"
 
-  conversion_commodity: # keyword
+  conversion_commodity: # hierarchy
     - "$.intentionally_initiated[*].has_exchange_value_subject[*].is_dimension_of_commodity_type[*].id"
     - "$.intentionally_initiated[*].ascribes_exchange_value_equivalent[*].is_dimension_of_commodity_type[*].id"

@@ -385,6 +385,7 @@ def load_documents(session, use_bucket):
         ),
         selectinload(Document.external_ids).selectinload(Document2ExternalID.external),
         selectinload(Document.location).selectinload(Settlement.labels),
+        selectinload(Document.inventory).selectinload(Inventory.scans),
         selectinload(Document.pages)
         .selectinload(Page2Document.page)
         .selectinload(Page.scan),

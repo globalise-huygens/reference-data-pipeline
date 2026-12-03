@@ -10,6 +10,7 @@ import json
 from datetime import datetime
 from functools import lru_cache
 from typing import Any, Dict, List, Optional
+from types import SimpleNamespace
 from urllib.parse import quote
 
 import duckdb
@@ -836,12 +837,64 @@ def document_timespan_jsonld(document) -> Optional[Dict[str, Any]]:
     return timespan
 
 
+def document_gap_scans(document) -> List[Any]:
+    """
+    Scans of the document's inventory that lie between its lowest and highest
+    linked scan filename (same filename prefix) but are not linked to it.
+
+    Examples:
+        >>> from types import SimpleNamespace
+        >>> def link(name):
+        ...     return SimpleNamespace(page=SimpleNamespace(scan=SimpleNamespace(filename=name)))
+        >>> scans = [SimpleNamespace(filename=f"NL-HaNA_1.04.02_1823_{n:04d}") for n in range(9, 13)]
+        >>> scans.append(SimpleNamespace(filename="NL-HaNA_1.04.02_1824_0010"))
+        >>> doc = SimpleNamespace(
+        ...     pages=[link("NL-HaNA_1.04.02_1823_0009"), link("NL-HaNA_1.04.02_1823_0012")],
+        ...     inventory=SimpleNamespace(scans=scans),
+        ... )
+        >>> [scan.filename for scan in document_gap_scans(doc)]
+        ['NL-HaNA_1.04.02_1823_0010', 'NL-HaNA_1.04.02_1823_0011']
+        >>> document_gap_scans(SimpleNamespace(pages=[]))
+        []
+    """
+    linked = {
+        link.page.scan.filename
+        for link in getattr(document, "pages", None) or []
+        if link
+        and getattr(link, "page", None)
+        and getattr(link.page, "scan", None)
+        and getattr(link.page.scan, "filename", None)
+    }
+    inventory = getattr(document, "inventory", None)
+    candidates = getattr(inventory, "scans", None)
+    if not linked or not candidates:
+        return []
+
+    start, end = min(linked), max(linked)
+    prefix = re.sub(r"[0-9A-Za-z]+$", "", start)
+    gap: Dict[str, Any] = {}
+    for scan in candidates:
+        filename = getattr(scan, "filename", None)
+        if (
+            filename
+            and filename not in linked
+            and start <= filename <= end
+            and re.sub(r"[0-9A-Za-z]+$", "", filename) == prefix
+        ):
+            gap.setdefault(filename, scan)
+    return [gap[filename] for filename in sorted(gap)]
+
+
 def document_parts_jsonld(
     document,
     translations_parquet: Optional[str | Dict[str, str]] = None,
+    gap_scans: Optional[List[Any]] = None,
 ) -> List[Dict[str, Any]]:
     """
     Generate physical page parts (recto/verso) for a document.
+
+    ``gap_scans`` are scans without a page link to the document; each gets a
+    part of its own, placed by scan filename among the linked pages.
 
     Examples:
         >>> from types import SimpleNamespace
@@ -862,6 +915,10 @@ def document_parts_jsonld(
         'English translation text'
         >>> document_parts_jsonld(SimpleNamespace(pages=[]))
         []
+        >>> scan2 = SimpleNamespace(filename="NL-HaNA_1.04.02_1053_0002", na_identifier="na-2", width=1000, height=2000, languages=None, get_image_url=lambda size="max": "https://example.org/image2.jpg")
+        >>> parts = document_parts_jsonld(doc, translations_parquet={"NL-HaNA_1.04.02_1053_0002": "Gap translation"}, gap_scans=[scan2])
+        >>> [(part["_label"], part["carries"].get("referred_to_by", [{}])[0].get("content")) for part in parts]
+        [('Fol. 12r', None), ('Scan NL-HaNA_1.04.02_1053_0002', 'Gap translation')]
     """
     parts: List[Dict[str, Any]] = []
     if not getattr(document, "pages", None):
@@ -871,10 +928,26 @@ def document_parts_jsonld(
         document.pages,
         key=lambda p: (p.index if (p and getattr(p, "index", None) is not None) else 0),
     )
-    for link in sorted_page_links:
-        pg = getattr(link, "page", None)
-        if pg is None:
-            continue
+    pages = [
+        pg for pg in (getattr(link, "page", None) for link in sorted_page_links) if pg
+    ]
+    for scan in gap_scans or []:
+        position = next(
+            (
+                i
+                for i, pg in enumerate(pages)
+                if (getattr(getattr(pg, "scan", None), "filename", None) or "")
+                > scan.filename
+            ),
+            len(pages),
+        )
+        pages.insert(
+            position,
+            SimpleNamespace(
+                id="", page_or_folio_number=None, recto_verso=None, scan=scan
+            ),
+        )
+    for pg in pages:
         label: Optional[str]
         page_no = getattr(pg, "page_or_folio_number", None)
         rv = getattr(pg, "recto_verso", None)
@@ -884,6 +957,8 @@ def document_parts_jsonld(
             label = f"Fol. {page_no}{suffix}"
         elif page_no:
             label = f"Page {page_no}"
+        elif not pg_id and getattr(pg, "scan", None):
+            label = f"Scan {pg.scan.filename}"
         else:
             label = f"Physical Page {pg_id[:8]}"
 
@@ -1441,7 +1516,11 @@ def document_physical_to_jsonld(
     refers_to = document_refers_to_jsonld(document, links_parquet)
     carries["refers_to"] = refers_to
 
-    parts = document_parts_jsonld(document, translations_parquet=translations_parquet)
+    parts = document_parts_jsonld(
+        document,
+        translations_parquet=translations_parquet,
+        gap_scans=document_gap_scans(document) if is_root else None,
+    )
     parts = [
         document_physical_to_jsonld(
             subdocument,

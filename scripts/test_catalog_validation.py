@@ -21,6 +21,7 @@ from convert_to_json import (
     generate_hydra_collection,
     generate_hydra_collection_from_persons_csv,
     generate_hydra_catalog,
+    select_entity_resources,
 )
 
 
@@ -71,6 +72,17 @@ class CatalogValidationTests(unittest.TestCase):
         )
         self.assertFalse(is_valid_entity_uri(""))
         self.assertFalse(is_valid_entity_uri(None))
+
+    def test_select_entity_resources_filters_by_category_prefix(self):
+        graph = Graph()
+        e74_group = URIRef("http://www.cidoc-crm.org/cidoc-crm/E74_Group")
+        org_uri = URIRef("https://id.globalise.nl/hdl:20.500.14722/group:ORG_1")
+        polity_uri = URIRef("https://id.globalise.nl/hdl:20.500.14722/polity:Polity_28")
+        graph.add((org_uri, RDF.type, e74_group))
+        graph.add((polity_uri, RDF.type, e74_group))
+
+        selected = select_entity_resources(graph, e74_group, "organization")
+        self.assertEqual(selected, {org_uri})
 
     def test_is_empty_jsonld(self):
         self.assertTrue(is_empty_jsonld(None))

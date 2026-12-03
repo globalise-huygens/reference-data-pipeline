@@ -18,6 +18,7 @@ from document_annotations import export_document_annotations
 from export import (
     create_document_range,
     document_identified_by_jsonld,
+    document_parts_jsonld,
     document_physical_to_jsonld,
     inventory_to_manifest_jsonld,
     load_scan_translations_from_parquet,
@@ -135,7 +136,9 @@ class ConcurrentAnnotationEmitterTests(unittest.TestCase):
             export_documents.parse_args()
         with (
             patch.dict(os.environ, {"DOCUMENT_ANNOTATION_UPLOAD_WORKERS": "3"}),
-            patch.object(sys, "argv", ["export_documents.py", "--annotation-upload-workers", "1"]),
+            patch.object(
+                sys, "argv", ["export_documents.py", "--annotation-upload-workers", "1"]
+            ),
         ):
             self.assertEqual(export_documents.parse_args().annotation_upload_workers, 1)
 
@@ -189,10 +192,78 @@ class DocumentExportTests(unittest.TestCase):
             "type": "Type",
             "_label": "NT Index Identifier",
         }
-        self.assertEqual([item["classified_as"] for item in identifiers], [expected, expected])
+        self.assertEqual(
+            [item["classified_as"] for item in identifiers], [expected, expected]
+        )
 
         external.context = "OTHER"
         self.assertNotIn("classified_as", document_identified_by_jsonld(document)[0])
+
+    def test_document_page_canvas_uses_inventory_manifest_uri(self):
+        scan = SimpleNamespace(
+            filename="NL-HaNA_1.04.02_1053_0001",
+            na_identifier="na-1",
+            width=1000,
+            height=2000,
+            languages=None,
+            get_image_url=lambda size="max": "https://example.org/image.jpg",
+        )
+        document = SimpleNamespace(
+            inventory=SimpleNamespace(inventory_number="1053"),
+            pages=[
+                SimpleNamespace(
+                    index=0,
+                    page=SimpleNamespace(
+                        id="page-1",
+                        page_or_folio_number=None,
+                        recto_verso=None,
+                        scan=scan,
+                    ),
+                )
+            ],
+        )
+
+        parts = document_parts_jsonld(document, translations_parquet={})
+
+        digitally_shown_by = parts[0]["shows"]["digitally_shown_by"]
+        self.assertEqual(
+            digitally_shown_by[1]["partOf"]["id"],
+            "https://id.globalise.nl/hdl:20.500.14722/inventory:1053.manifest",
+        )
+
+    def test_document_export_uses_globalise_and_iiif_contexts(self):
+        with Session(self.engine) as session:
+            document = session.get(Document, "root")
+            result = document_physical_to_jsonld(
+                document, links_parquet={}, translations_parquet={}
+            )
+
+        self.assertEqual(
+            result["@context"],
+            [
+                "https://iiif.io/api/presentation/3/context.json",
+                "https://id.globalise.nl/hdl:20.500.14722/contexts/globalise.json",
+            ],
+        )
+
+    def test_document_page_without_scan_has_no_canvas(self):
+        document = SimpleNamespace(
+            pages=[
+                SimpleNamespace(
+                    index=0,
+                    page=SimpleNamespace(
+                        id="page-1",
+                        page_or_folio_number=None,
+                        recto_verso=None,
+                        scan=None,
+                    ),
+                )
+            ]
+        )
+
+        parts = document_parts_jsonld(document, translations_parquet={})
+
+        self.assertIsNone(parts[0]["shows"]["digitally_shown_by"])
 
     def test_inventory_and_document_exports_select_roots(self):
         emitted = {}
@@ -204,7 +275,9 @@ class DocumentExportTests(unittest.TestCase):
             patch.object(export_documents, "create_engine", return_value=self.engine),
             patch.object(export_documents, "output_framed_json", side_effect=capture),
             patch.object(export_documents, "generate_hydra_index_pages") as index,
-            patch.object(export_documents, "export_document_annotations") as annotations,
+            patch.object(
+                export_documents, "export_document_annotations"
+            ) as annotations,
             patch("export.load_scan_entities_from_parquet", return_value={}),
         ):
             export_documents.export_documents("unused", False, None, None)
@@ -236,20 +309,32 @@ class DocumentExportTests(unittest.TestCase):
             segmentation = session.get(DocumentIdentificationMethod, "segmentation")
             manual = session.get(DocumentIdentificationMethod, "manual")
             child = Document(
-                id="seg-child", title="Seg child", inventory=inventory,
-                method=segmentation, part_of=root,
+                id="seg-child",
+                title="Seg child",
+                inventory=inventory,
+                method=segmentation,
+                part_of=root,
             )
             grandchild = Document(
-                id="seg-grandchild", title="Seg grandchild", inventory=inventory,
-                method=segmentation, part_of=child,
+                id="seg-grandchild",
+                title="Seg grandchild",
+                inventory=inventory,
+                method=segmentation,
+                part_of=child,
             )
             manual_child = Document(
-                id="manual-child", title="Manual child", inventory=inventory,
-                method=manual, part_of=child,
+                id="manual-child",
+                title="Manual child",
+                inventory=inventory,
+                method=manual,
+                part_of=child,
             )
             hidden_descendant = Document(
-                id="hidden", title="Hidden", inventory=inventory,
-                method=segmentation, part_of=manual_child,
+                id="hidden",
+                title="Hidden",
+                inventory=inventory,
+                method=segmentation,
+                part_of=manual_child,
             )
             session.add_all([grandchild, hidden_descendant])
             session.commit()
@@ -280,7 +365,9 @@ class DocumentExportTests(unittest.TestCase):
 
         with Session(self.engine) as session:
             inventory = session.get(Inventory, "inventory")
-            manifest = inventory_to_manifest_jsonld(inventory, "https://example.org/manifest")
+            manifest = inventory_to_manifest_jsonld(
+                inventory, "https://example.org/manifest"
+            )
             self.assertEqual(
                 [item["label"]["en"] for item in manifest["structures"][0]["items"]],
                 [["Root"]],
@@ -292,7 +379,9 @@ class DocumentExportTests(unittest.TestCase):
             manual = session.get(DocumentIdentificationMethod, "manual")
             session.add(Document(id="manual-only", inventory=inventory, method=manual))
             session.flush()
-            manifest = inventory_to_manifest_jsonld(inventory, "https://example.org/manifest")
+            manifest = inventory_to_manifest_jsonld(
+                inventory, "https://example.org/manifest"
+            )
             self.assertNotIn("structures", manifest)
 
     def test_document_export_emits_annotation_files(self):
@@ -309,15 +398,23 @@ class DocumentExportTests(unittest.TestCase):
                     [parquet],
                 )
             with (
-                patch.object(export_documents, "create_engine", return_value=self.engine),
                 patch.object(
-                    export_documents, "output_framed_json",
-                    side_effect=lambda data, path, **kwargs: emitted.update({path: data}),
+                    export_documents, "create_engine", return_value=self.engine
+                ),
+                patch.object(
+                    export_documents,
+                    "output_framed_json",
+                    side_effect=lambda data, path, **kwargs: emitted.update(
+                        {path: data}
+                    ),
                 ),
                 patch.object(export_documents, "generate_hydra_index_pages"),
                 patch.object(
-                    export_documents, "export_document_annotations",
-                    side_effect=lambda docs, emit: export_document_annotations(docs, emit, parquet),
+                    export_documents,
+                    "export_document_annotations",
+                    side_effect=lambda docs, emit: export_document_annotations(
+                        docs, emit, parquet
+                    ),
                 ),
                 patch("export.load_scan_entities_from_parquet", return_value={}),
             ):
@@ -325,7 +422,9 @@ class DocumentExportTests(unittest.TestCase):
 
         self.assertEqual(len(emitted["document/root.annotations.json"]["member"]), 16)
         self.assertEqual(emitted["document/root.annotations.per_name.json"]["total"], 0)
-        self.assertEqual(emitted["document/root.annotations.events/page-1.json"]["items"], [])
+        self.assertEqual(
+            emitted["document/root.annotations.events/page-1.json"]["items"], []
+        )
 
     def test_s3_annotation_uploads_finish_before_document_index(self):
         emitted = {}
@@ -339,7 +438,13 @@ class DocumentExportTests(unittest.TestCase):
             if kwargs["cat_title"] == "Document Collection":
                 self.assertIn("document/root.annotations.events/page-1.json", emitted)
                 self.assertEqual(
-                    len([path for path in emitted if path.startswith("document/root.annotations")]),
+                    len(
+                        [
+                            path
+                            for path in emitted
+                            if path.startswith("document/root.annotations")
+                        ]
+                    ),
                     33,
                 )
 
@@ -354,12 +459,21 @@ class DocumentExportTests(unittest.TestCase):
                     [parquet],
                 )
             with (
-                patch.object(export_documents, "create_engine", return_value=self.engine),
-                patch.object(export_documents, "output_framed_json", side_effect=capture),
-                patch.object(export_documents, "generate_hydra_index_pages", side_effect=index),
                 patch.object(
-                    export_documents, "export_document_annotations",
-                    side_effect=lambda docs, emit: export_document_annotations(docs, emit, parquet),
+                    export_documents, "create_engine", return_value=self.engine
+                ),
+                patch.object(
+                    export_documents, "output_framed_json", side_effect=capture
+                ),
+                patch.object(
+                    export_documents, "generate_hydra_index_pages", side_effect=index
+                ),
+                patch.object(
+                    export_documents,
+                    "export_document_annotations",
+                    side_effect=lambda docs, emit: export_document_annotations(
+                        docs, emit, parquet
+                    ),
                 ),
                 patch("export.load_scan_entities_from_parquet", return_value={}),
             ):
@@ -381,6 +495,7 @@ class DocumentExportTests(unittest.TestCase):
             return SimpleNamespace(
                 id=identifier,
                 title=identifier,
+                inventory=SimpleNamespace(inventory_number="1053"),
                 method=SimpleNamespace(name=method),
                 part_of_id=None,
                 location=None,
@@ -403,7 +518,9 @@ class DocumentExportTests(unittest.TestCase):
             languages=None,
             get_image_url=lambda size: "https://example.org/image",
         )
-        page2 = SimpleNamespace(id="page2", scan=scan2, scan_id="scan2", recto_verso=None)
+        page2 = SimpleNamespace(
+            id="page2", scan=scan2, scan_id="scan2", recto_verso=None
+        )
         ranged.pages.append(SimpleNamespace(page=page2, index=1))
         root = doc("root", [child_b, no_scan, ranged, child_a, excluded])
         root.pages.append(SimpleNamespace(page=page2, index=1))
@@ -413,7 +530,9 @@ class DocumentExportTests(unittest.TestCase):
         self.assertEqual(children["a (Document)"]["id"], root_id + "#0001-0001-2")
         self.assertEqual(children["b (Document)"]["id"], root_id + "#0001-0001-3")
         self.assertEqual(children["range (Document)"]["id"], root_id + "#0001-0002")
-        self.assertEqual(children["no/scan (Document)"]["id"], root_id + "#document-no%2Fscan")
+        self.assertEqual(
+            children["no/scan (Document)"]["id"], root_id + "#document-no%2Fscan"
+        )
         nested = children["a (Document)"]["part"][0]
         self.assertEqual(nested["id"], root_id + "#0001-0001-4")
         self.assertNotIn("referred_to_by", nested["carries"])
@@ -434,12 +553,18 @@ class DocumentExportTests(unittest.TestCase):
         ids.append(nested_range["id"])
         self.assertEqual(len(ids), len(set(ids)))
         for identifier, item in child_ranges.items():
-            metadata = next(m for m in item["metadata"] if m["label"]["en"] == ["Identifier"])
+            metadata = next(
+                m for m in item["metadata"] if m["label"]["en"] == ["Identifier"]
+            )
             self.assertEqual(
-                root_id.rsplit("/document:", 1)[0] + "/document:" + metadata["value"]["none"][0],
+                root_id.rsplit("/document:", 1)[0]
+                + "/document:"
+                + metadata["value"]["none"][0],
                 children[f"{identifier} (Document)"]["id"],
             )
-            self.assertEqual(item["seeAlso"][0]["id"], children[f"{identifier} (Document)"]["id"])
+            self.assertEqual(
+                item["seeAlso"][0]["id"], children[f"{identifier} (Document)"]["id"]
+            )
         self.assertEqual(nested_range["seeAlso"][0]["id"], nested["id"])
 
         root.sub_documents.reverse()
@@ -447,7 +572,9 @@ class DocumentExportTests(unittest.TestCase):
         reordered_ids = {
             part["_label"]: part["id"] for part in reordered["part"] if "id" in part
         }
-        self.assertEqual(reordered_ids, {label: part["id"] for label, part in children.items()})
+        self.assertEqual(
+            reordered_ids, {label: part["id"] for label, part in children.items()}
+        )
 
     def test_scan_translations_are_embedded_in_document_and_subdocument_pages(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -495,14 +622,23 @@ class DocumentExportTests(unittest.TestCase):
                 get_image_url=lambda size="max": "https://example.org/image6",
             )
             page_with_trans = SimpleNamespace(
-                id="p5", scan=scan_with_trans, scan_id="s5", page_or_folio_number="5", recto_verso=None
+                id="p5",
+                scan=scan_with_trans,
+                scan_id="s5",
+                page_or_folio_number="5",
+                recto_verso=None,
             )
             page_without_trans = SimpleNamespace(
-                id="p6", scan=scan_without_trans, scan_id="s6", page_or_folio_number="6", recto_verso=None
+                id="p6",
+                scan=scan_without_trans,
+                scan_id="s6",
+                page_or_folio_number="6",
+                recto_verso=None,
             )
             subdoc = SimpleNamespace(
                 id="sub-1",
                 title="Subdoc",
+                inventory=SimpleNamespace(inventory_number="3598"),
                 document_types_linked=[],
                 external_ids=[],
                 pages=[SimpleNamespace(page=page_with_trans, index=0)],
@@ -512,6 +648,7 @@ class DocumentExportTests(unittest.TestCase):
             doc = SimpleNamespace(
                 id="doc-1",
                 title="Root Doc",
+                inventory=SimpleNamespace(inventory_number="3598"),
                 document_types_linked=[],
                 external_ids=[],
                 pages=[
@@ -562,7 +699,7 @@ class DocumentExportTests(unittest.TestCase):
                                 }
                             ],
                             "timespan": {
-                                "type": "Timespan",
+                                "type": "TimeSpan",
                                 "begin_of_the_begin": "2026-11-07T22:41:25+01:00",
                                 "end_of_the_end": "2026-11-07T22:41:25+01:00",
                             },

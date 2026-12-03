@@ -393,9 +393,10 @@ def export_documents_csv(
         translations_parquet: Parquet file with ``filename`` and ``translation``
             columns. The translations of a document's scans are joined with
             the unit separator (``\x1f``) in scan filename order into the
-            ``translation`` column. Each distinct scan contributes one entry,
-            even if multiple document pages reference it; scans without a
-            translation contribute an empty string.
+            ``translation`` column. Every distinct scan from the document's
+            lowest to highest scan filename (within the same filename prefix)
+            contributes one entry, including scans not linked to the document;
+            scans without a translation contribute an empty string.
             When the file does not exist, all scan entries are empty.
 
     Examples:
@@ -422,6 +423,13 @@ def export_documents_csv(
         ...     _ = conn.execute("INSERT INTO document VALUES ('manual', 'inv-1', 'Manual', NULL, NULL, NULL, NULL, NULL, 'meth-2', NULL)")
         ...     _ = conn.execute("INSERT INTO scan VALUES ('scan-1', 'NL-HaNA_1.04.02_4088_0329', 'Text', 'nld')")
         ...     _ = conn.execute("INSERT INTO scan VALUES ('scan-2', 'NL-HaNA_1.04.02_4088_0330', 'Text', 'fra,nld')")
+        ...     _ = conn.execute("INSERT INTO document VALUES ('doc-5', 'inv-1', 'Gap', NULL, NULL, NULL, NULL, NULL, 'meth-1', NULL)")
+        ...     _ = conn.execute("INSERT INTO scan VALUES ('scan-5', 'NL-HaNA_1.04.02_4088_0340', 'Text', 'nld')")
+        ...     _ = conn.execute("INSERT INTO scan VALUES ('scan-6', 'NL-HaNA_1.04.02_4088_0341', 'Text', 'nld')")
+        ...     _ = conn.execute("INSERT INTO scan VALUES ('scan-7', 'NL-HaNA_1.04.02_4088_0342', 'Text', 'nld')")
+        ...     _ = conn.execute("INSERT INTO page VALUES ('page-5', 'scan-5')")
+        ...     _ = conn.execute("INSERT INTO page VALUES ('page-7', 'scan-7')")
+        ...     _ = conn.execute("INSERT INTO page2document VALUES ('doc-5', 'page-5'), ('doc-5', 'page-7')")
         ...     _ = conn.execute("INSERT INTO page VALUES ('page-1', 'scan-1')")
         ...     _ = conn.execute("INSERT INTO page VALUES ('page-2', 'scan-2')")
         ...     _ = conn.execute("INSERT INTO page VALUES ('page-3', 'scan-1')")
@@ -461,6 +469,10 @@ def export_documents_csv(
         ...     export_documents_csv(out_dir, gzipped=False, database_url=db_file, translations_parquet=tr)
         ...     with open(os.path.join(out_dir, "document", "documents.csv"), newline="") as f:
         ...         print(repr(list(csv.DictReader(f))[1]["translation"]))
+        ...     _ = duckdb.execute(f"COPY (SELECT 'NL-HaNA_1.04.02_4088_0340' AS filename, 'a' AS translation UNION ALL SELECT 'NL-HaNA_1.04.02_4088_0341', 'b' UNION ALL SELECT 'NL-HaNA_1.04.02_4088_0342', 'c') TO '{tr}' (FORMAT PARQUET, OVERWRITE true)")
+        ...     export_documents_csv(out_dir, gzipped=False, database_url=db_file, translations_parquet=tr)
+        ...     with open(os.path.join(out_dir, "document", "documents.csv"), newline="") as f:
+        ...         print(repr(list(csv.DictReader(f))[4]["translation"]))
         ...     tr_partial = os.path.join(tmp_dir, "partial.parquet")
         ...     _ = duckdb.execute(f"COPY (SELECT 'NL-HaNA_1.04.02_4088_0330' AS filename, 'second' || chr(13) || 'part' AS translation) TO '{tr_partial}' (FORMAT PARQUET)")
         ...     export_documents_csv(out_dir, gzipped=False, database_url=db_file, translations_parquet=tr_partial)
@@ -483,11 +495,12 @@ def export_documents_csv(
         identifier,inventory_number,type_uuids,start_scan_filename,end_scan_filename,start_scan_type,end_scan_type,title,date_earliest_begin,date_latest_begin,date_earliest_end,date_latest_end,settlement,settlement_id,method,languages,translation
         doc-1 ''
         NL-HaNA_1.04.02_4088_0329-0330 '\\x1f'
-        4
+        5
         Bantam https://id.globalise.nl/hdl:20.500.14722/place:GLOB_2
         '' ''
         'first\\x1fsecond'
         'same\\x1fsame'
+        'a\\x1fb\\x1fc'
         '\\x1fsecond\\rpart'
         'first\\x1f'
         True
@@ -530,10 +543,14 @@ def export_documents_csv(
                 WITH translations AS (
                     {translations_source}
                 ),
-                document_scan_ids AS (
-                    SELECT DISTINCT p2d.document_id, p.scan_id
-                    FROM page2document p2d
-                    JOIN page p ON p.id = p2d.page_id
+                scan_files AS (
+                    SELECT
+                        filename,
+                        regexp_replace(filename, '[0-9A-Za-z]+$', '') AS prefix,
+                        min(id) AS id
+                    FROM scan
+                    WHERE filename IS NOT NULL
+                    GROUP BY filename
                 ),
                 doc_scans AS (
                     SELECT
@@ -644,8 +661,9 @@ def export_documents_csv(
                 LEFT JOIN doc_languages dl ON dl.document_id = d.id
                 LEFT JOIN document_settlements s ON s.document_id = d.id
                 JOIN document_identification_method m ON m.id = d.method_id
-                LEFT JOIN document_scan_ids dsi ON dsi.document_id = d.id
-                LEFT JOIN scan ON scan.id = dsi.scan_id
+                LEFT JOIN scan_files scan
+                    ON scan.prefix = regexp_replace(ds.start_scan_filename, '[0-9A-Za-z]+$', '')
+                    AND scan.filename BETWEEN ds.start_scan_filename AND ds.end_scan_filename
                 LEFT JOIN translations t ON t.filename = scan.filename
                 WHERE d.part_of_id IS NULL AND m.name = 'Segmentation model'
                 ORDER BY d.id, scan.filename

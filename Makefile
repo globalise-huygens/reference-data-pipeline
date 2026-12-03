@@ -67,7 +67,7 @@ data/input/ship/csv/.stamp data/input/ship/xml/.stamp \
 data/output/ship/rdf/.stamp data/output/ship/ship.ttl \
 data/input/measurement/csv/.stamp data/input/measurement/xml/.stamp \
 data/output/measurement/rdf/.stamp data/output/measurement/measurement.ttl \
-$(addsuffix .stamp,$(addprefix $(S3_DIR)/.,organization place person polity ship measurement thesaurus document-csv document-jsonld document-manifests document-collection document catalog)): | links
+$(addsuffix .stamp,$(addprefix $(S3_DIR)/.,organization place person polity ship measurement thesaurus document-csv document-inventories document-series document-records document-annotations document-index document-manifests document-collection document catalog)): | links
 
 .PHONY: organization
 organization: $(S3_DIR)/.organization.stamp
@@ -375,11 +375,27 @@ $(S3_DIR)/.document-csv.stamp:
 	DATABASE_URL=$(DOCUMENTS_DB_URL) $(PYTHON) scripts/document/export_documents_csv.py $(S3_DIR) $(GZIP_FLAG) $(S3_FLAGS)
 	@touch $@
 
-$(S3_DIR)/.document-jsonld.stamp: $(S3_DIR)/.document-csv.stamp
-	DATABASE_URL=$(DOCUMENTS_DB_URL) $(PYTHON) scripts/document/export_documents.py $(S3_DIR) $(GZIP_FLAG) $(S3_FLAGS)
+$(S3_DIR)/.document-inventories.stamp: $(S3_DIR)/.document-csv.stamp
+	DATABASE_URL=$(DOCUMENTS_DB_URL) $(PYTHON) scripts/document/export_documents.py $(S3_DIR) --stage inventories $(GZIP_FLAG) $(S3_FLAGS)
 	@touch $@
 
-$(S3_DIR)/.document-manifests.stamp: $(S3_DIR)/.document-jsonld.stamp
+$(S3_DIR)/.document-series.stamp: $(S3_DIR)/.document-inventories.stamp
+	DATABASE_URL=$(DOCUMENTS_DB_URL) $(PYTHON) scripts/document/export_documents.py $(S3_DIR) --stage series $(GZIP_FLAG) $(S3_FLAGS)
+	@touch $@
+
+$(S3_DIR)/.document-records.stamp: $(S3_DIR)/.document-series.stamp
+	DATABASE_URL=$(DOCUMENTS_DB_URL) $(PYTHON) scripts/document/export_documents.py $(S3_DIR) --stage documents $(GZIP_FLAG) $(S3_FLAGS)
+	@touch $@
+
+$(S3_DIR)/.document-annotations.stamp: $(S3_DIR)/.document-records.stamp
+	DATABASE_URL=$(DOCUMENTS_DB_URL) $(PYTHON) scripts/document/export_documents.py $(S3_DIR) --stage annotations $(GZIP_FLAG) $(S3_FLAGS)
+	@touch $@
+
+$(S3_DIR)/.document-index.stamp: $(S3_DIR)/.document-annotations.stamp
+	DATABASE_URL=$(DOCUMENTS_DB_URL) $(PYTHON) scripts/document/export_documents.py $(S3_DIR) --stage document-index $(GZIP_FLAG) $(S3_FLAGS)
+	@touch $@
+
+$(S3_DIR)/.document-manifests.stamp: $(S3_DIR)/.document-index.stamp
 	DATABASE_URL=$(DOCUMENTS_DB_URL) $(PYTHON) scripts/document/export_manifests.py $(S3_DIR)/inventory $(GZIP_FLAG) $(S3_FLAGS)
 	@touch $@
 
@@ -472,7 +488,7 @@ clean-thesaurus:
 	rm -rf data/output/concept $(S3_DIR)/.thesaurus.stamp $(S3_DIR)/thesaurus
 
 clean-document:
-	rm -rf $(S3_DIR)/.document.stamp $(S3_DIR)/.document-csv.stamp $(S3_DIR)/.document-jsonld.stamp $(S3_DIR)/.document-manifests.stamp $(S3_DIR)/.document-collection.stamp $(S3_DIR)/document $(S3_DIR)/inventory $(S3_DIR)/objects
+	rm -rf $(S3_DIR)/.document.stamp $(S3_DIR)/.document-csv.stamp $(S3_DIR)/.document-inventories.stamp $(S3_DIR)/.document-series.stamp $(S3_DIR)/.document-records.stamp $(S3_DIR)/.document-annotations.stamp $(S3_DIR)/.document-index.stamp $(S3_DIR)/.document-manifests.stamp $(S3_DIR)/.document-collection.stamp $(S3_DIR)/document $(S3_DIR)/inventory $(S3_DIR)/objects
 
 clean-json:
 	rm -rf $(S3_DIR)/* $(S3_DIR)/.*.stamp data/output/concept

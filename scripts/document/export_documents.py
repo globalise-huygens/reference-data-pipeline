@@ -181,11 +181,27 @@ def build_nested_series_member(s) -> Dict[str, Any]:
     return s_data
 
 
+# Independently runnable export stages, in execution order.
+STAGES = ("inventories", "series", "documents", "annotations", "document-index")
+DOCUMENT_STAGES = {"documents", "annotations", "document-index"}
+
+
 def export_documents(
-    output_dir, gzipped, s3_client, s3_config, annotation_upload_workers=4
+    output_dir,
+    gzipped,
+    s3_client,
+    s3_config,
+    annotation_upload_workers=4,
+    stages=STAGES,
 ):
     if annotation_upload_workers < 1:
         raise ValueError("annotation upload workers must be positive")
+
+    stages = set(stages)
+    unknown = stages - set(STAGES)
+    if unknown:
+        raise ValueError(f"unknown stages: {', '.join(sorted(unknown))}")
+
     engine = create_engine(DATABASE_URL, echo=False)
     session = Session(engine)
 
@@ -196,7 +212,28 @@ def export_documents(
         s3_client=s3_client,
         s3_config=s3_config,
     )
+    use_bucket = bool(s3_client and s3_config and getattr(s3_config, "bucket", None))
 
+    if "inventories" in stages:
+        export_inventories(session, emit)
+    if "series" in stages:
+        export_series_set(session, emit)
+    if stages & DOCUMENT_STAGES:
+        documents = load_documents(session, use_bucket)
+        if "documents" in stages:
+            export_document_records(documents, emit)
+        if "annotations" in stages:
+            export_annotations(
+                documents, emit, annotation_upload_workers if use_bucket else 1
+            )
+        if "document-index" in stages:
+            export_document_index(documents, emit)
+
+    print("\nDone.")
+    session.close()
+
+
+def export_inventories(session, emit):
     print("Loading inventories...")
     inventories = (
         session.query(Inventory)
@@ -268,7 +305,9 @@ def export_documents(
         base_uri=BASE_URI,
     )
 
-    # 1b. Export the top-level global Set of all top-level series
+
+def export_series_set(session, emit):
+    # Export the top-level global Set of all top-level series
     print("Loading Series for global Set...")
     series_all = (
         session.query(Series)
@@ -328,12 +367,10 @@ def export_documents(
     emit(set_data, os.path.join("inventory", "set.json"))
     print("Exported global Set object.")
 
-    # How to save 500K files?
-    # 2. Export Documents
 
+def load_documents(session, use_bucket):
     print("Loading documents...")
     doc_query = session.query(Document).filter(SEGMENTATION_ROOT_FILTER)
-    use_bucket = bool(s3_client and s3_config and getattr(s3_config, "bucket", None))
     if not use_bucket:
         print("Writing to disk: filtering documents to inventories 1053 and 3598...")
         doc_query = doc_query.join(Document.inventory).filter(
@@ -360,23 +397,31 @@ def export_documents(
 
     total_docs = len(documents)
     print(f"Loaded {total_docs} documents.")
+    return documents
 
+
+def export_document_records(documents, emit):
+    # How to save 500K files?
     t1 = time.time()
     for doc in tqdm(documents, desc="Exporting documents", unit="document"):
         doc_id = get_document_id(doc)
         doc_data = document_physical_to_jsonld(doc)
         emit(doc_data, os.path.join("document", f"{doc_id}.json"))
+    print(f"Exported {len(documents)} documents in {time.time() - t1:.1f}s.")
 
+
+def export_annotations(documents, emit, workers):
+    t1 = time.time()
     print("Exporting document annotation collections...")
-    workers = annotation_upload_workers if use_bucket else 1
     with concurrent_annotation_emitter(emit, workers) as annotation_emit:
         export_document_annotations(documents, annotation_emit)
         if workers > 1:
             print("Waiting for remaining document annotation uploads...")
 
-    elapsed_doc = time.time() - t1
-    print(f"Exported {total_docs} documents in {elapsed_doc:.1f}s.")
+    print(f"Exported document annotations in {time.time() - t1:.1f}s.")
 
+
+def export_document_index(documents, emit):
     # Generate Hydra index pages for documents
     doc_members = []
     for doc in documents:
@@ -400,9 +445,6 @@ def export_documents(
         base_uri=BASE_URI,
     )
 
-    print("\nDone.")
-    session.close()
-
 
 def parse_args():
     parser = argparse.ArgumentParser(
@@ -422,6 +464,12 @@ def parse_args():
         type=positive_workers,
         default=os.environ.get("DOCUMENT_ANNOTATION_UPLOAD_WORKERS", "4"),
         help="Concurrent S3 uploads for document annotations (default: 4; 1 disables concurrency).",
+    )
+    parser.add_argument(
+        "--stage",
+        action="append",
+        choices=STAGES,
+        help="Run only this stage; repeatable (default: all stages).",
     )
     add_s3_arguments(parser)
     return parser.parse_args()
@@ -447,4 +495,5 @@ if __name__ == "__main__":
         s3_client,
         s3_config,
         args.annotation_upload_workers,
+        args.stage or STAGES,
     )

@@ -335,7 +335,7 @@ def scan_translation_jsonld(
         ]
     if generated_at:
         assignment["timespan"] = {
-            "type": "Timespan",
+            "type": "TimeSpan",
             "begin_of_the_begin": generated_at,
             "end_of_the_end": generated_at,
         }
@@ -396,6 +396,7 @@ def get_annotationcollections_for_inventory(
         "@context": [
             "http://www.w3.org/ns/anno.jsonld",
             "http://www.w3.org/ns/ldp.jsonld",
+            "https://iiif.io/api/presentation/3/context.json",
         ],
         "id": f"https://id.globalise.nl/hdl:20.500.14722/inventory:{inventory.inventory_number}.annotations.transcriptions",
         "type": ["BasicContainer", "AnnotationCollection"],
@@ -413,6 +414,7 @@ def get_annotationcollections_for_inventory(
         "@context": [
             "http://www.w3.org/ns/anno.jsonld",
             "http://www.w3.org/ns/ldp.jsonld",
+            "https://iiif.io/api/presentation/3/context.json",
         ],
         "id": f"https://id.globalise.nl/hdl:20.500.14722/inventory:{inventory.inventory_number}.annotations.entities",
         "type": ["BasicContainer", "AnnotationCollection"],
@@ -430,6 +432,7 @@ def get_annotationcollections_for_inventory(
         "@context": [
             "http://www.w3.org/ns/anno.jsonld",
             "http://www.w3.org/ns/ldp.jsonld",
+            "https://iiif.io/api/presentation/3/context.json",
         ],
         "id": f"https://id.globalise.nl/hdl:20.500.14722/inventory:{inventory.inventory_number}.annotations.events",
         "type": ["BasicContainer", "AnnotationCollection"],
@@ -454,7 +457,12 @@ def inventory_to_annotations_jsonld(inventory: Inventory) -> Dict[str, Any]:
         get_annotationcollections_for_inventory(inventory) if inventory else []
     )
     return {
-        "@context": "https://linked.art/ns/v1/linked-art.json",
+        "@context": [
+            "http://www.w3.org/ns/anno.jsonld",
+            "http://www.w3.org/ns/ldp.jsonld",
+            "https://iiif.io/api/presentation/3/context.json",
+            "https://id.globalise.nl/hdl:20.500.14722/contexts/globalise.json",
+        ],
         "id": f"https://id.globalise.nl/hdl:20.500.14722/inventory:{inventory.inventory_number}.annotations",
         "type": "Set",
         "_label": f"Annotations for Inventory {inventory.inventory_number}",
@@ -534,6 +542,26 @@ def scan_to_jsonld(scan) -> Dict[str, Any]:
         # "digitally_carries": None,
         # "digitally_shows": None,
     }
+
+
+def canvas_to_json(scan, inventory) -> Dict[str, Any]:
+    """
+    Serialize a Scan to a Linked Art Canvas object.
+    """
+    canvas_obj: Dict[str, Any] = {
+        "id": f"https://id.globalise.nl/hdl:20.500.14722/canvas:{scan.filename}",
+        "type": "Canvas",
+        "_label": f"IIIF Canvas for scan {scan.filename}",
+        "height": scan.height,
+        "width": scan.width,
+        "partOf": {
+            "id": f"https://id.globalise.nl/hdl:20.500.14722/inventory:{inventory.inventory_number}.manifest",
+            "type": "Manifest",
+            "_label": f"IIIF Manifest for Inventory {inventory.inventory_number}",
+        },
+    }
+
+    return canvas_obj
 
 
 def settlement_to_place_jsonld(settlement) -> Dict[str, Any]:
@@ -758,12 +786,12 @@ def document_timespan_jsonld(document) -> Optional[Dict[str, Any]]:
         ... )
         >>> ts = document_timespan_jsonld(doc)
         >>> ts["type"]
-        'Timespan'
+        'TimeSpan'
         >>> ts["begin_of_the_begin"]
         '1650-01-01T00:00:00'
         >>> ts["end_of_the_end"]
         '1650-02-10T23:59:59'
-        >>> ts["name"]["content"]
+        >>> ts["identified_by"][0]["content"]
         '1-5 Jan to 1-10 Feb 1650'
         >>> document_timespan_jsonld(SimpleNamespace(date_earliest_begin=None, date_latest_end=None)) is None
         True
@@ -775,7 +803,7 @@ def document_timespan_jsonld(document) -> Optional[Dict[str, Any]]:
         return None
 
     timespan: Dict[str, Any] = {
-        "type": "Timespan",
+        "type": "TimeSpan",
         "begin_of_the_begin": (
             str(document.date_earliest_begin) + "T00:00:00"
             if getattr(document, "date_earliest_begin", None) is not None
@@ -798,11 +826,13 @@ def document_timespan_jsonld(document) -> Optional[Dict[str, Any]]:
         ),
     }
     if getattr(document, "date_text", None):
-        timespan["name"] = {
-            "type": "Name",
-            "content": document.date_text,
-            "_label": document.date_text,
-        }
+        timespan["identified_by"] = [
+            {
+                "type": "Name",
+                "content": document.date_text,
+                "_label": document.date_text,
+            }
+        ]
     return timespan
 
 
@@ -818,7 +848,7 @@ def document_parts_jsonld(
         >>> from models import RectoVerso
         >>> scan = SimpleNamespace(filename="NL-HaNA_1.04.02_1053_0001", na_identifier="na-1", width=1000, height=2000, languages=None, get_image_url=lambda size="max": "https://example.org/image.jpg")
         >>> page = SimpleNamespace(id="page-1", page_or_folio_number="12", recto_verso=RectoVerso.RECTO, scan=scan)
-        >>> doc = SimpleNamespace(pages=[SimpleNamespace(index=0, page=page)])
+        >>> doc = SimpleNamespace(inventory=SimpleNamespace(inventory_number="1053"), pages=[SimpleNamespace(index=0, page=page)])
         >>> parts = document_parts_jsonld(doc, translations_parquet={"NL-HaNA_1.04.02_1053_0001": "English translation text"})
         >>> len(parts)
         1
@@ -870,8 +900,10 @@ def document_parts_jsonld(
 
         # Build scan reference if available
         scan_ref = None
+        canvas_ref = None
         if getattr(pg, "scan", None):
             scan_ref = scan_to_jsonld(pg.scan)
+            canvas_ref = canvas_to_json(pg.scan, document.inventory)
 
         page_carries: Dict[str, Any] = {
             "type": "LinguisticObject",
@@ -893,6 +925,9 @@ def document_parts_jsonld(
         if translation_obj is not None:
             page_carries["referred_to_by"] = [translation_obj]
 
+        digitally_shown_by = [
+            reference for reference in (scan_ref, canvas_ref) if reference is not None
+        ]
         part: Dict[str, Any] = {
             "type": "PhysicalHumanMadeThing",
             "_label": label,
@@ -912,7 +947,7 @@ def document_parts_jsonld(
             "shows": {
                 "type": "VisualItem",
                 "_label": "Visual depiction of the page.",
-                "digitally_shown_by": scan_ref,
+                "digitally_shown_by": digitally_shown_by or None,
             },
         }
         parts.append(part)
@@ -1360,6 +1395,7 @@ def document_physical_to_jsonld(
         >>> doc_with_scans = SimpleNamespace(
         ...     id="uuid-4088",
         ...     title="Test Document with Scans",
+        ...     inventory=SimpleNamespace(inventory_number="4088"),
         ...     document_types_linked=[],
         ...     external_ids=[],
         ...     pages=[SimpleNamespace(page=page1), SimpleNamespace(page=page2)],
@@ -1418,7 +1454,10 @@ def document_physical_to_jsonld(
     ] + parts
 
     result = {
-        "@context": "https://linked.art/ns/v1/linked-art.json",
+        "@context": [
+            "https://iiif.io/api/presentation/3/context.json",
+            "https://id.globalise.nl/hdl:20.500.14722/contexts/globalise.json",
+        ],
         "id": base_id,
         "type": "PhysicalHumanMadeThing",
         "_label": f"{document.title or doc_id} (Document)",
@@ -1581,7 +1620,7 @@ def inventory_to_jsonld(inventory) -> Dict[str, Any]:
         or (getattr(inventory, "date_text", None))
     ):
         timespan = {
-            "type": "Timespan",
+            "type": "TimeSpan",
             "begin_of_the_begin": (
                 str(inventory.date_start) + "T00:00:00"
                 if getattr(inventory, "date_start", None) is not None
@@ -1594,11 +1633,13 @@ def inventory_to_jsonld(inventory) -> Dict[str, Any]:
             ),
         }
         if getattr(inventory, "date_text", None):
-            timespan["name"] = {
-                "type": "Name",
-                "_label": inventory.date_text,
-                "content": inventory.date_text,
-            }
+            timespan["identified_by"] = [
+                {
+                    "type": "Name",
+                    "_label": inventory.date_text,
+                    "content": inventory.date_text,
+                }
+            ]
 
     # Derive production places from settlements linked to documents in this inventory.
     place_candidates: List[Dict[str, Any]] = []
@@ -1721,7 +1762,10 @@ def inventory_to_jsonld(inventory) -> Dict[str, Any]:
     )
 
     result: Dict[str, Any] = {
-        "@context": "https://linked.art/ns/v1/linked-art.json",
+        "@context": [
+            "https://iiif.io/api/presentation/3/context.json",
+            "https://id.globalise.nl/hdl:20.500.14722/contexts/globalise.json",
+        ],
         "id": inv_id,
         "type": "CuratedHolding",
         "_label": f"Inventory {inventory.inventory_number}",

@@ -12,7 +12,7 @@ fields:
   identifier: # keyword
     - "$.identified_by[?(@.type=='Identifier')].content"
     - "$.is_similarity_subject_of[*].ascribes_similarity_target[*].id"
-    - "$.moved_by[*].identified_by[?(@.type=='Identifier')].content"
+    - "$.moved_by[*].id|$.identified_by[?(@.type=='Identifier')].content"
 
   title: # full-text, boost
     - "$.is_appellative_subject_of[*].ascribes_appellation[*].content"
@@ -42,8 +42,8 @@ facets:
     - "$.changed_ownership_through[*].timespan.end_of_the_begin"
     - "$.custody_transferred_through[*].timespan.begin_of_the_begin"
     - "$.custody_transferred_through[*].timespan.end_of_the_begin"
-    - "$.moved_by[*].timespan.begin_of_the_begin"
-    - "$.moved_by[*].timespan.end_of_the_begin"
+    - "$.moved_by[*].id|$.timespan.begin_of_the_begin"
+    - "$.moved_by[*].id|$.timespan.end_of_the_begin"
 
   date_end: # date
     - "$.taken_out_of_existence_by.timespan.end_of_the_end"
@@ -56,8 +56,8 @@ facets:
     - "$.changed_ownership_through[*].timespan.begin_of_the_end"
     - "$.custody_transferred_through[*].timespan.end_of_the_end"
     - "$.custody_transferred_through[*].timespan.begin_of_the_end"
-    - "$.moved_by[*].timespan.end_of_the_end"
-    - "$.moved_by[*].timespan.begin_of_the_end"
+    - "$.moved_by[*].id|$.timespan.end_of_the_end"
+    - "$.moved_by[*].id|$.timespan.begin_of_the_end"
 
   ship_classification: # hierarchy
     - "$.is_classificatory_subject_of[*].ascribes_classification[*].id"

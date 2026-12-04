@@ -38,3 +38,6 @@ facets:
 
   place_longitude: # geoPoint
     - "$.is_approximated_by_declarative_place.place_is_defined_by[?(@.classified_as[*].id contains 'http://vocab.getty.edu/aat/300387567')].content"
+
+  place_country: # keyword
+    - "$.is_topographical_subject_of[?(@.ascribes_topographical_relation[*].id contains 'crm:P121_overlaps_with')].ascribes_place[?(@.classified_as[*].id contains 'http://vocab.getty.edu/aat/300387506')].identified_by[?(@.type=='Name')].content"

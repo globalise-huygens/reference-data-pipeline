@@ -169,11 +169,9 @@ def _replace_uri(graph: Graph, old: URIRef | BNode, new: URIRef) -> None:
 
 def add_country_names(graph: Graph) -> None:
     """
-    Add country names from ISO 3166-1 alpha-2 identifiers and replace blank
-    node country places with their GeoNames URI.
+    Add country names and GeoNames similarity statuses from ISO country codes.
     """
 
-    replacements: dict[BNode, URIRef] = {}
     for place in list(graph.subjects(RDF.type, CRM["E53_Place"])):
         if (place, CRM["P2_has_type"], AAT["300387506"]) not in graph:
             continue
@@ -198,6 +196,10 @@ def add_country_names(graph: Graph) -> None:
 
                 country_name, geonames_id = country
                 name = Literal(country_name)
+                for label in list(graph.objects(place, RDFS.label)):
+                    if isinstance(label, Literal) and str(label).strip().upper() == code:
+                        graph.remove((place, RDFS.label, label))
+                graph.add((place, RDFS.label, name))
                 has_name = any(
                     (node, RDF.type, CRM["E33_E41_Linguistic_Appellation"]) in graph
                     and (node, CRM["P190_has_symbolic_content"], name) in graph
@@ -212,13 +214,41 @@ def add_country_names(graph: Graph) -> None:
                     graph.add((appellation, RDFS.label, name))
                     graph.add((appellation, CRM["P190_has_symbolic_content"], name))
 
-                if isinstance(place, BNode):
-                    replacements.setdefault(
-                        place, URIRef(f"{GEONAMES_BASE}{geonames_id}/")
+                target = URIRef(f"{GEONAMES_BASE}{geonames_id}/")
+                equivalent = URIRef("https://linked.art/ns/terms/equivalent")
+                has_similarity = any(
+                    (status, AAAO["ZP44_ascribes_similarity_target"], target) in graph
+                    and (
+                        status,
+                        AAAO["ZP45_ascribes_similarity_relation"],
+                        equivalent,
                     )
-
-    for place, uri in replacements.items():
-        _replace_uri(graph, place, uri)
+                    in graph
+                    for status in graph.objects(
+                        place, AAAO["ZP43i_is_similarity_subject_of"]
+                    )
+                )
+                if not has_similarity:
+                    status = BNode()
+                    graph.add((place, AAAO["ZP43i_is_similarity_subject_of"], status))
+                    graph.add((status, RDF.type, AAAO["ZE14_Similarity_Status"]))
+                    graph.add(
+                        (
+                            status,
+                            RDFS.label,
+                            Literal(f"Similarity Status of {country_name} with GeoNames"),
+                        )
+                    )
+                    graph.add((status, AAAO["ZP44_ascribes_similarity_target"], target))
+                    graph.add(
+                        (status, AAAO["ZP45_ascribes_similarity_relation"], equivalent)
+                    )
+                    graph.add((target, RDF.type, CRM["E53_Place"]))
+                    graph.add((target, RDFS.label, Literal("GeoNames")))
+                    graph.add((equivalent, RDF.type, CRM["E55_Type"]))
+                    graph.add(
+                        (equivalent, RDFS.label, Literal("has equivalent instance"))
+                    )
 
 
 def other_replacements(graph: Graph, category: str) -> None:

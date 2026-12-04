@@ -434,7 +434,7 @@
                                 <arg name="type" type="constant">population/timespan</arg>
                             </instance_generator>
                         </entity>
-                        <relationship>crm:P81a_end_of_the_begin</relationship>
+                        <relationship>crm:P81b_begin_of_the_end</relationship>
                     </target_relation>
                 </path>
                 <range>
@@ -473,7 +473,7 @@
                                 <arg name="type" type="constant">population/timespan</arg>
                             </instance_generator>
                         </entity>
-                        <relationship>crm:P81b_begin_of_the_end</relationship>
+                        <relationship>crm:P81a_end_of_the_begin</relationship>
                     </target_relation>
                 </path>
                 <range>

@@ -15,6 +15,7 @@ fields:
 
   title: # full-text, boost
     - "$.is_appellative_subject_of[*].ascribes_appellation[*].content"
+    - "?$._label"
 
   description: []
 

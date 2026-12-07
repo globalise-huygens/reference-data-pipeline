@@ -42,6 +42,9 @@ facets:
 
   date_end: []
 
+  concept_path: # hierarchy
+    - "$.id"
+
   concept_scheme: # hierarchy
     - "$.topConceptOf[*].id"
     - "$.broader..topConceptOf[*].id"

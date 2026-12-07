@@ -16,11 +16,14 @@ Output paths (relative to --output-dir):
 """
 
 import argparse
+import hashlib
+import json
 import os
 import sys
+import tempfile
 import time
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
@@ -28,6 +31,7 @@ from functools import partial
 from typing import Any, Callable, Dict, Iterator
 
 from sqlalchemy import create_engine
+from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session, selectinload
 from tqdm import tqdm
 
@@ -49,6 +53,8 @@ from models import (
     Settlement,
 )
 from export import (
+    DEFAULT_LINKS_PARQUET,
+    DEFAULT_TRANSLATIONS_PARQUET,
     document_physical_to_jsonld,
     inventory_to_jsonld,
     inventory_to_annotations_jsonld,
@@ -58,7 +64,8 @@ from export import (
     SEGMENTATION_ROOT_DOCUMENTS,
     SEGMENTATION_ROOT_FILTER,
 )
-from document_annotations import export_document_annotations
+from document_annotations import DEFAULT_INVENTORY_PARQUET, export_document_annotations
+from document_lookup import document_lookup, scan_data
 
 DATABASE_URL = os.environ.get("DATABASE_URL", "sqlite:///globalise_documents.db")
 BASE_URI = "https://id.globalise.nl/hdl:20.500.14722"
@@ -184,6 +191,108 @@ def build_nested_series_member(s) -> Dict[str, Any]:
 # Independently runnable export stages, in execution order.
 STAGES = ("inventories", "series", "documents", "annotations", "document-index")
 DOCUMENT_STAGES = {"documents", "annotations", "document-index"}
+ANNOTATION_CHECKPOINT = ".document-annotations.checkpoint.json"
+
+
+def _file_identity(path: str, *, ignore_empty: bool = False) -> list:
+    path = os.path.realpath(path)
+    try:
+        stat = os.stat(path)
+    except FileNotFoundError:
+        return [path, None]
+    if ignore_empty and stat.st_size == 0:
+        return [path, None]
+    return [path, stat.st_size, stat.st_mtime_ns]
+
+
+def annotation_checkpoint_identity(output_dir, gzipped, s3_client, s3_config, use_bucket):
+    database = make_url(DATABASE_URL)
+    database_files = []
+    if database.drivername.startswith("sqlite") and database.database not in (
+        None,
+        "",
+        ":memory:",
+    ):
+        database_files = [
+            _file_identity(database.database),
+            _file_identity(database.database + "-wal", ignore_empty=True),
+        ]
+    source_dir = os.path.dirname(os.path.abspath(__file__))
+    inputs = {
+        "version": 1,
+        "database": DATABASE_URL,
+        "database_files": database_files,
+        "parquet": _file_identity(DEFAULT_INVENTORY_PARQUET),
+        "sources": [
+            _file_identity(os.path.join(source_dir, name))
+            for name in (
+                "export_documents.py",
+                "document_annotations.py",
+                "models.py",
+                "../utils.py",
+            )
+        ],
+        "destination": (
+            [
+                getattr(s3_config, "bucket", None),
+                getattr(s3_config, "prefix", ""),
+                getattr(s3_config, "endpoint_url", None),
+                getattr(s3_config, "region", None),
+                getattr(s3_config, "acl", None),
+                getattr(getattr(s3_client, "meta", None), "endpoint_url", None),
+                getattr(getattr(s3_client, "meta", None), "region_name", None),
+            ]
+            if use_bucket
+            else os.path.realpath(output_dir)
+        ),
+        "gzipped": gzipped,
+    }
+    return hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
+
+
+class AnnotationCheckpoint:
+    def __init__(self, output_dir, identity):
+        os.makedirs(output_dir, exist_ok=True)
+        self.path = os.path.join(output_dir, ANNOTATION_CHECKPOINT)
+        self.identity = identity
+        self.completed: dict[str, str] = {}
+        if os.path.exists(self.path):
+            with open(self.path, encoding="utf-8") as file:
+                data = json.load(file)
+            if data["identity"] == identity:
+                self.completed = data["completed"]
+                print(
+                    f"Resuming annotations: {len(self.completed)} inventories already completed."
+                )
+            else:
+                print(
+                    "Annotation checkpoint inputs or destination changed; restarting annotations."
+                )
+        self._save()
+
+    def _save(self):
+        temporary_path = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w", encoding="utf-8", dir=os.path.dirname(self.path), delete=False
+            ) as file:
+                temporary_path = file.name
+                json.dump(
+                    {"identity": self.identity, "completed": self.completed},
+                    file,
+                )
+            os.replace(temporary_path, self.path)
+        finally:
+            if temporary_path and os.path.exists(temporary_path):
+                os.unlink(temporary_path)
+
+    def mark_completed(self, inventory_id: str, inventory_number: str):
+        self.completed[inventory_id] = inventory_number
+        self._save()
+        print(f"Completed annotation uploads for inventory {inventory_number}.")
+
+    def finish(self):
+        os.unlink(self.path)
 
 
 def export_documents(
@@ -213,21 +322,72 @@ def export_documents(
         s3_config=s3_config,
     )
     use_bucket = bool(s3_client and s3_config and getattr(s3_config, "bucket", None))
+    checkpoint = (
+        AnnotationCheckpoint(
+            output_dir,
+            annotation_checkpoint_identity(
+                output_dir, gzipped, s3_client, s3_config, use_bucket
+            ),
+        )
+        if "annotations" in stages
+        else None
+    )
 
     if "inventories" in stages:
         export_inventories(session, emit)
     if "series" in stages:
         export_series_set(session, emit)
     if stages & DOCUMENT_STAGES:
-        documents = load_documents(session, use_bucket)
-        if "documents" in stages:
-            export_document_records(documents, emit)
-        if "annotations" in stages:
-            export_annotations(
-                documents, emit, annotation_upload_workers if use_bucket else 1
+        inventory_query = (
+            session.query(Inventory.id, Inventory.inventory_number)
+            .join(Document, Document.inventory_id == Inventory.id)
+            .filter(SEGMENTATION_ROOT_FILTER)
+            .distinct()
+            .order_by(Inventory.inventory_number, Inventory.id)
+        )
+        if not use_bucket:
+            inventory_query = inventory_query.filter(
+                Inventory.inventory_number.in_(["1053", "3598"])
             )
+        inventories = inventory_query.all()
+        lookup = (
+            document_lookup(DEFAULT_LINKS_PARQUET, DEFAULT_TRANSLATIONS_PARQUET)
+            if "documents" in stages
+            else nullcontext(None)
+        )
+        members = []
+        with lookup as conn:
+            progress = tqdm(
+                inventories, desc="Processing inventories", unit="inventory"
+            )
+            for inventory_id, inventory_number in progress:
+                progress.set_postfix_str(inventory_number)
+                annotations_pending = (
+                    checkpoint is not None and inventory_id not in checkpoint.completed
+                )
+                if not annotations_pending and not stages & {
+                    "documents",
+                    "document-index",
+                }:
+                    continue
+                documents = load_documents(session, inventory_id)
+                if "documents" in stages:
+                    filenames = document_scan_filenames(documents)
+                    entities, translations = scan_data(conn, filenames)
+                    export_document_records(documents, emit, entities, translations)
+                if annotations_pending and checkpoint is not None:
+                    export_annotations(
+                        documents, emit, annotation_upload_workers if use_bucket else 1
+                    )
+                    checkpoint.mark_completed(inventory_id, inventory_number)
+                if "document-index" in stages:
+                    members.extend(document_index_members(documents))
+                del documents
+                session.expunge_all()
+        if checkpoint is not None:
+            checkpoint.finish()
         if "document-index" in stages:
-            export_document_index(documents, emit)
+            export_document_index(members, emit)
 
     print("\nDone.")
     session.close()
@@ -368,18 +528,10 @@ def export_series_set(session, emit):
     print("Exported global Set object.")
 
 
-def load_documents(session, use_bucket):
-    print("Loading documents...")
-    doc_query = session.query(Document).filter(SEGMENTATION_ROOT_FILTER)
-    if not use_bucket:
-        print("Writing to disk: filtering documents to inventories 1053 and 3598...")
-        doc_query = doc_query.join(Document.inventory).filter(
-            Inventory.inventory_number.in_(["1053", "3598"])
-        )
-    else:
-        print("Bucket specified: exporting all documents...")
-
-    documents = doc_query.options(
+def load_documents(session, inventory_id):
+    return session.query(Document).filter(
+        SEGMENTATION_ROOT_FILTER, Document.inventory_id == inventory_id
+    ).options(
         selectinload(Document.document_types_linked).selectinload(
             Document2DocumentType.document_type
         ),
@@ -396,17 +548,34 @@ def load_documents(session, use_bucket):
         selectinload(Document.evidence),
     ).all()
 
-    total_docs = len(documents)
-    print(f"Loaded {total_docs} documents.")
-    return documents
+
+def document_scan_filenames(documents):
+    filenames = set()
+    pending = list(documents)
+    inventories = set()
+    while pending:
+        doc = pending.pop()
+        pending.extend(doc.sub_documents)
+        if doc.inventory_id not in inventories:
+            inventories.add(doc.inventory_id)
+            filenames.update(
+                scan.filename for scan in doc.inventory.scans if scan.filename
+            )
+        filenames.update(
+            link.page.scan.filename
+            for link in doc.pages
+            if link.page and link.page.scan and link.page.scan.filename
+        )
+    return filenames
 
 
-def export_document_records(documents, emit):
-    # How to save 500K files?
+def export_document_records(documents, emit, entities, translations):
     t1 = time.time()
     for doc in tqdm(documents, desc="Exporting documents", unit="document"):
         doc_id = get_document_id(doc)
-        doc_data = document_physical_to_jsonld(doc)
+        doc_data = document_physical_to_jsonld(
+            doc, links_parquet=entities, translations_parquet=translations
+        )
         emit(doc_data, os.path.join("document", f"{doc_id}.json"))
     print(f"Exported {len(documents)} documents in {time.time() - t1:.1f}s.")
 
@@ -422,8 +591,7 @@ def export_annotations(documents, emit, workers):
     print(f"Exported document annotations in {time.time() - t1:.1f}s.")
 
 
-def export_document_index(documents, emit):
-    # Generate Hydra index pages for documents
+def document_index_members(documents):
     doc_members = []
     for doc in documents:
         doc_id = get_document_id(doc)
@@ -434,6 +602,10 @@ def export_document_index(documents, emit):
                 "title": getattr(doc, "title", None) or f"Document {doc_id}",
             }
         )
+    return doc_members
+
+
+def export_document_index(doc_members, emit):
     print(f"Generating Hydra index pages for {len(doc_members)} documents...")
     generate_hydra_index_pages(
         doc_members,

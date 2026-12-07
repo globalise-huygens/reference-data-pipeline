@@ -49,9 +49,12 @@ def export_all_manifests(output_dir, gzipped, s3_client, s3_config):
     print(f"Exporting manifests for {total} inventories to {output_dir}/")
 
     documents = selectinload(SEGMENTATION_ROOT_DOCUMENTS)
-    inventories = (
-        session.query(Inventory)
-        .options(
+    inventory_ids = [row[0] for row in session.query(Inventory.id).all()]
+
+    t0 = time.time()
+    prefix = getattr(s3_config, "prefix", "") or "" if s3_config else ""
+    for inventory_id in tqdm(inventory_ids, desc="Exporting manifests", unit="manifest"):
+        inventory = session.query(Inventory).options(
             documents.selectinload(SEGMENTATION_ROOT_DOCUMENT.sub_documents)
             .selectinload(Document.pages)
             .selectinload(Page2Document.page),
@@ -61,13 +64,7 @@ def export_all_manifests(output_dir, gzipped, s3_client, s3_config):
             .selectinload(Document2ExternalID.external),
             documents.selectinload(SEGMENTATION_ROOT_DOCUMENT.location)
             .selectinload(Settlement.labels),
-        )
-        .all()
-    )
-
-    t0 = time.time()
-    prefix = getattr(s3_config, "prefix", "") or "" if s3_config else ""
-    for inventory in tqdm(inventories, desc="Exporting manifests", unit="manifest"):
+        ).filter(Inventory.id == inventory_id).one()
         inv_num = inventory.inventory_number
         manifest_uri = f"{BASE_URI}/inventory:{inv_num}.manifest"
         manifest = inventory_to_manifest_jsonld(inventory, manifest_uri)
@@ -86,6 +83,8 @@ def export_all_manifests(output_dir, gzipped, s3_client, s3_config):
             s3_client,
             s3_config,
         )
+        del inventory, manifest
+        session.expunge_all()
 
     elapsed = time.time() - t0
     target_desc = (

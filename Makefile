@@ -488,10 +488,10 @@ clean-thesaurus:
 	rm -rf data/output/concept $(S3_DIR)/.thesaurus.stamp $(S3_DIR)/thesaurus
 
 clean-document:
-	rm -rf $(S3_DIR)/.document.stamp $(S3_DIR)/.document-csv.stamp $(S3_DIR)/.document-inventories.stamp $(S3_DIR)/.document-series.stamp $(S3_DIR)/.document-records.stamp $(S3_DIR)/.document-annotations.stamp $(S3_DIR)/.document-index.stamp $(S3_DIR)/.document-manifests.stamp $(S3_DIR)/.document-collection.stamp $(S3_DIR)/document $(S3_DIR)/inventory $(S3_DIR)/objects
+	rm -rf $(S3_DIR)/.document.stamp $(S3_DIR)/.document-csv.stamp $(S3_DIR)/.document-inventories.stamp $(S3_DIR)/.document-series.stamp $(S3_DIR)/.document-records.stamp $(S3_DIR)/.document-annotations.stamp $(S3_DIR)/.document-annotations.checkpoint.json $(S3_DIR)/.document-index.stamp $(S3_DIR)/.document-manifests.stamp $(S3_DIR)/.document-collection.stamp $(S3_DIR)/document $(S3_DIR)/inventory $(S3_DIR)/objects
 
 clean-json:
-	rm -rf $(S3_DIR)/* $(S3_DIR)/.*.stamp data/output/concept
+	rm -rf $(S3_DIR)/* $(S3_DIR)/.*.stamp $(S3_DIR)/.document-annotations.checkpoint.json data/output/concept
 
 clean-ttl:
 	rm -rf data/output/*/*.ttl

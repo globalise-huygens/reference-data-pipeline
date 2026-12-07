@@ -2,7 +2,10 @@ import unittest
 import tempfile
 import os
 import sys
+import json
+import sqlite3
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from threading import Barrier, Event, Lock
 from types import SimpleNamespace
 from urllib.parse import urldefrag
@@ -15,6 +18,7 @@ from sqlalchemy.orm import Session
 import export_documents
 import export_manifests
 from document_annotations import export_document_annotations
+from document_lookup import document_lookup, scan_data
 from export import (
     create_document_range,
     document_identified_by_jsonld,
@@ -22,6 +26,7 @@ from export import (
     document_physical_to_jsonld,
     inventory_to_manifest_jsonld,
     load_scan_translations_from_parquet,
+    load_scan_entities_from_parquet,
 )
 from models import Base, Document, DocumentIdentificationMethod, Inventory
 
@@ -145,6 +150,8 @@ class ConcurrentAnnotationEmitterTests(unittest.TestCase):
 
 class DocumentExportTests(unittest.TestCase):
     def setUp(self):
+        self.output = tempfile.TemporaryDirectory()
+        self.addCleanup(self.output.cleanup)
         self.engine = create_engine("sqlite://")
         Base.metadata.create_all(self.engine)
         with Session(self.engine) as session:
@@ -179,6 +186,190 @@ class DocumentExportTests(unittest.TestCase):
 
     def tearDown(self):
         self.engine.dispose()
+
+    def test_document_stages_process_inventories_separately_and_index_all(self):
+        with Session(self.engine) as session:
+            inventory = session.get(Inventory, "empty")
+            method = session.get(DocumentIdentificationMethod, "segmentation")
+            session.add(Document(id="second", title="Second", inventory=inventory, method=method))
+            session.commit()
+
+        batches = []
+        with (
+            patch.object(export_documents, "create_engine", return_value=self.engine),
+            patch.object(export_documents, "document_lookup", return_value=nullcontext(None)),
+            patch.object(export_documents, "scan_data", return_value=({}, {})),
+            patch.object(export_documents, "output_framed_json"),
+            patch.object(export_documents, "export_document_records",
+                         side_effect=lambda docs, *args: batches.append([doc.id for doc in docs])),
+            patch.object(export_documents, "export_document_annotations"),
+            patch.object(export_documents, "generate_hydra_index_pages") as index,
+        ):
+            export_documents.export_documents(
+                self.output.name, False, object(), SimpleNamespace(bucket="test"),
+                stages=("documents", "annotations", "document-index"),
+            )
+        self.assertEqual(batches, [["root"], ["second"]])
+        self.assertEqual(
+            [member["title"] for member in index.call_args.args[0]], ["Root", "Second"]
+        )
+
+    def test_annotation_checkpoint_resumes_after_upload_failure(self):
+        with Session(self.engine) as session:
+            inventory = session.get(Inventory, "empty")
+            method = session.get(DocumentIdentificationMethod, "segmentation")
+            session.add(Document(id="second", inventory=inventory, method=method))
+            session.commit()
+
+        uploads = []
+        fail_second = True
+
+        def capture(data, path, **kwargs):
+            uploads.append(path)
+            if fail_second and path == "second":
+                raise RuntimeError("upload failed")
+
+        def annotations(docs, emit):
+            emit({}, docs[0].id)
+
+        checkpoint = os.path.join(self.output.name, export_documents.ANNOTATION_CHECKPOINT)
+        config = SimpleNamespace(bucket="test")
+        with (
+            patch.object(export_documents, "create_engine", return_value=self.engine),
+            patch.object(export_documents, "output_framed_json", side_effect=capture),
+            patch.object(export_documents, "export_document_annotations", side_effect=annotations),
+            patch.object(export_documents, "generate_hydra_index_pages") as index,
+        ):
+            with self.assertRaisesRegex(RuntimeError, "upload failed"):
+                export_documents.export_documents(
+                    self.output.name, False, object(), config, 2, ("annotations",)
+                )
+            with open(checkpoint, encoding="utf-8") as file:
+                self.assertEqual(json.load(file)["completed"], {"inventory": "1053"})
+
+            fail_second = False
+            uploads.clear()
+            export_documents.export_documents(
+                self.output.name, False, object(), config, 2, ("annotations", "document-index")
+            )
+            self.assertEqual(uploads, ["second"])
+            self.assertEqual(len(index.call_args.args[0]), 2)
+            self.assertFalse(os.path.exists(checkpoint))
+
+            uploads.clear()
+            export_documents.export_documents(
+                self.output.name, False, object(), config, 2, ("annotations",)
+            )
+            self.assertEqual(uploads, ["root", "second"])
+
+    def test_checkpoint_invalidated_when_input_or_destination_changes(self):
+        parquet = os.path.join(self.output.name, "inventory.parquet")
+        with open(parquet, "w", encoding="utf-8") as file:
+            file.write("first")
+        checkpoint_path = os.path.join(self.output.name, export_documents.ANNOTATION_CHECKPOINT)
+        config = SimpleNamespace(bucket="test")
+        with patch.object(export_documents, "DEFAULT_INVENTORY_PARQUET", parquet):
+            identity = export_documents.annotation_checkpoint_identity(
+                self.output.name, False, object(), config, True
+            )
+            export_documents.AnnotationCheckpoint(self.output.name, identity).mark_completed("inventory", "1053")
+            with open(parquet, "a", encoding="utf-8") as file:
+                file.write("changed")
+            changed = export_documents.annotation_checkpoint_identity(
+                self.output.name, False, object(), config, True
+            )
+            checkpoint = export_documents.AnnotationCheckpoint(self.output.name, changed)
+            self.assertEqual(checkpoint.completed, {})
+            checkpoint.mark_completed("inventory", "1053")
+
+            other_destination = export_documents.annotation_checkpoint_identity(
+                self.output.name, False, object(), SimpleNamespace(bucket="other"), True
+            )
+            self.assertEqual(
+                export_documents.AnnotationCheckpoint(self.output.name, other_destination).completed,
+                {},
+            )
+        self.assertTrue(os.path.exists(checkpoint_path))
+
+    def test_checkpoint_identity_ignores_empty_sqlite_wal_but_detects_writes(self):
+        database = os.path.join(self.output.name, "documents.db")
+        connection = sqlite3.connect(database)
+        connection.execute("PRAGMA journal_mode=WAL")
+        connection.execute("CREATE TABLE example (value INTEGER)")
+        connection.close()
+
+        with patch.object(export_documents, "DATABASE_URL", f"sqlite:///{database}"):
+            identity = export_documents.annotation_checkpoint_identity(
+                self.output.name, False, None, None, False
+            )
+            connection = sqlite3.connect(database)
+            self.addCleanup(connection.close)
+            connection.execute("SELECT * FROM example").fetchall()
+            self.assertEqual(
+                identity,
+                export_documents.annotation_checkpoint_identity(
+                    self.output.name, False, None, None, False
+                ),
+            )
+            connection.execute("INSERT INTO example VALUES (1)")
+            connection.commit()
+            self.assertNotEqual(
+                identity,
+                export_documents.annotation_checkpoint_identity(
+                    self.output.name, False, None, None, False
+                ),
+            )
+
+    def test_scan_lookup_includes_inventory_gaps_and_descendants(self):
+        def scan(filename):
+            return SimpleNamespace(filename=filename)
+
+        def document(inventory, pages=(), children=()):
+            return SimpleNamespace(
+                inventory_id=inventory.id,
+                inventory=inventory,
+                pages=[SimpleNamespace(page=SimpleNamespace(scan=scan(name))) for name in pages],
+                sub_documents=list(children),
+            )
+
+        inventory = SimpleNamespace(id="one", scans=[scan("gap")])
+        other = SimpleNamespace(id="two", scans=[scan("other-gap")])
+        root = document(inventory, ["root"], [document(other, ["child"])])
+        self.assertEqual(
+            export_documents.document_scan_filenames([root]),
+            {"gap", "root", "other-gap", "child"},
+        )
+
+    def test_disk_lookup_matches_original_scan_loaders(self):
+        with tempfile.TemporaryDirectory() as directory:
+            links = os.path.join(directory, "links.parquet")
+            translations = os.path.join(directory, "translations.parquet")
+            scan = "NL-HaNA_1.04.02_1053_0001"
+            other = "NL-HaNA_1.04.02_1054_0001"
+            with duckdb.connect() as conn:
+                conn.execute("CREATE TABLE links (annotation_id VARCHAR, entity_uri VARCHAR, entity_type VARCHAR, entity_label VARCHAR)")
+                conn.executemany(
+                    "INSERT INTO links VALUES (?, ?, ?, ?)",
+                    [
+                        (f"prefix/annotations:entities:{scan}#1", "https://example.org/a", "Person", "A"),
+                        (f"prefix/annotations:entities:{other}#2", "https://example.org/b", None, None),
+                    ],
+                )
+                conn.execute("COPY links TO ? (FORMAT PARQUET)", [links])
+                conn.execute("CREATE TABLE translations (filename VARCHAR, translation VARCHAR, model VARCHAR, generated_at VARCHAR)")
+                conn.executemany(
+                    "INSERT INTO translations VALUES (?, ?, ?, ?)",
+                    [(scan, " Translation ", " model ", "2026-01-02T03:04:05"),
+                     (other, "Other", None, None)],
+                )
+                conn.execute("COPY translations TO ? (FORMAT PARQUET)", [translations])
+            expected_entities = load_scan_entities_from_parquet(links)
+            expected_translations = load_scan_translations_from_parquet(translations)
+            with document_lookup(links, translations) as conn:
+                entities, texts = scan_data(conn, {scan})
+                self.assertEqual(entities, {scan: expected_entities[scan]})
+                self.assertEqual(texts, {scan: expected_translations[scan]})
+                self.assertEqual(scan_data(conn, set()), ({}, {}))
 
     def test_nt_external_identifier_has_same_classification_as_nt_index(self):
         external = SimpleNamespace(context="NT", identifier="179762", URL=None)
@@ -274,13 +465,15 @@ class DocumentExportTests(unittest.TestCase):
         with (
             patch.object(export_documents, "create_engine", return_value=self.engine),
             patch.object(export_documents, "output_framed_json", side_effect=capture),
+            patch.object(export_documents, "document_lookup", return_value=nullcontext(None)),
+            patch.object(export_documents, "scan_data", return_value=({}, {})),
             patch.object(export_documents, "generate_hydra_index_pages") as index,
             patch.object(
                 export_documents, "export_document_annotations"
             ) as annotations,
             patch("export.load_scan_entities_from_parquet", return_value={}),
         ):
-            export_documents.export_documents("unused", False, None, None)
+            export_documents.export_documents(self.output.name, False, None, None)
 
         self.assertIn("inventory/1054.json", emitted)
         inventory_parts = emitted["inventory/1053.json"]["part"]
@@ -401,6 +594,8 @@ class DocumentExportTests(unittest.TestCase):
                 patch.object(
                     export_documents, "create_engine", return_value=self.engine
                 ),
+                patch.object(export_documents, "document_lookup", return_value=nullcontext(None)),
+                patch.object(export_documents, "scan_data", return_value=({}, {})),
                 patch.object(
                     export_documents,
                     "output_framed_json",
@@ -418,7 +613,7 @@ class DocumentExportTests(unittest.TestCase):
                 ),
                 patch("export.load_scan_entities_from_parquet", return_value={}),
             ):
-                export_documents.export_documents("unused", False, None, None)
+                export_documents.export_documents(self.output.name, False, None, None)
 
         self.assertEqual(len(emitted["document/root.annotations.json"]["member"]), 16)
         self.assertEqual(emitted["document/root.annotations.per_name.json"]["total"], 0)
@@ -462,6 +657,8 @@ class DocumentExportTests(unittest.TestCase):
                 patch.object(
                     export_documents, "create_engine", return_value=self.engine
                 ),
+                patch.object(export_documents, "document_lookup", return_value=nullcontext(None)),
+                patch.object(export_documents, "scan_data", return_value=({}, {})),
                 patch.object(
                     export_documents, "output_framed_json", side_effect=capture
                 ),
@@ -478,7 +675,7 @@ class DocumentExportTests(unittest.TestCase):
                 patch("export.load_scan_entities_from_parquet", return_value={}),
             ):
                 export_documents.export_documents(
-                    "unused", False, object(), SimpleNamespace(bucket="test"), 2
+                    self.output.name, False, object(), SimpleNamespace(bucket="test"), 2
                 )
 
     def test_scan_range_fragments_are_unique_and_match_manifest_identifiers(self):

@@ -12,6 +12,7 @@ import html
 import json
 import os
 import re
+import time
 from dataclasses import dataclass
 from datetime import date, datetime
 from functools import lru_cache
@@ -20,6 +21,8 @@ from urllib.parse import quote
 
 import boto3
 import openpyxl
+from botocore.config import Config
+from botocore.exceptions import BotoCoreError, ClientError
 from rdflib import BNode, Dataset, Graph, Literal, Namespace, URIRef
 from rdflib.namespace import DCTERMS, SKOS
 from rdflib.term import Node
@@ -161,6 +164,9 @@ def create_s3_client(config: S3UploadConfig) -> Any:
         client_args["aws_access_key_id"] = config.access_key_id
         client_args["aws_secret_access_key"] = config.secret_access_key
 
+    client_args["config"] = Config(
+        retries={"max_attempts": 5, "mode": "adaptive"}, max_pool_connections=32
+    )
     return session.client("s3", **client_args)
 
 
@@ -481,6 +487,23 @@ def serialise_framed_json(framed: Any, gzipped: bool) -> bytes:
     return payload
 
 
+S3_PUT_ATTEMPTS = 6
+
+
+def _is_transient_s3_error(exc: Exception) -> bool:
+    """Return True for failures worth retrying: network errors, 5xx, throttling,
+    empty error responses from gateways, and intermittent signature failures."""
+    if not isinstance(exc, ClientError):
+        return True
+    code = exc.response.get("Error", {}).get("Code") or ""
+    status = exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode") or 0
+    return (
+        status >= 500
+        or status in (0, 408, 429)
+        or code in ("", "SignatureDoesNotMatch", "RequestTimeout", "SlowDown")
+    )
+
+
 def output_bytes(
     payload: bytes,
     relative_path: str,
@@ -516,7 +539,22 @@ def output_bytes(
         if getattr(s3_config, "acl", None):
             put_args["ACL"] = s3_config.acl
 
-        s3_client.put_object(**put_args)
+        for attempt in range(S3_PUT_ATTEMPTS):
+            try:
+                s3_client.put_object(**put_args)
+                break
+            except (ClientError, BotoCoreError) as exc:
+                if attempt == S3_PUT_ATTEMPTS - 1 or not _is_transient_s3_error(exc):
+                    status = (
+                        exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
+                        if isinstance(exc, ClientError)
+                        else None
+                    )
+                    raise RuntimeError(
+                        f"S3 put_object failed for key {object_key!r} "
+                        f"(HTTP status {status}): {exc!r}"
+                    ) from exc
+                time.sleep(min(2**attempt, 30))
         return
 
     target_path = os.path.join(output_dir, relative_path)

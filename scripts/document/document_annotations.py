@@ -121,6 +121,9 @@ def export_document_annotations(
         print(f"Prepared document scan lookup in {time.perf_counter() - start:.1f}s.")
         start = time.perf_counter()
         print("Joining and sorting annotation inventory...")
+        bounds = conn.execute(
+            "SELECT min(filename), max(filename) FROM document_scans"
+        ).fetchone()
         cursor = conn.execute(
             """
             SELECT s.doc_index, s.filename, a.annotation_id, a.classified_as
@@ -128,9 +131,10 @@ def export_document_annotations(
             JOIN document_scans AS s
               ON s.filename = a.filename
             WHERE a.annotation_id IS NOT NULL
+              AND a.filename BETWEEN ? AND ?
             ORDER BY s.doc_index, s.scan_index, a.offset_scan NULLS LAST, a.annotation_id
             """,
-            [parquet_path],
+            [parquet_path, bounds[0], bounds[1]],
         )
         print(f"Joined and sorted annotation inventory in {time.perf_counter() - start:.1f}s.")
         groups = iter(groupby(_rows(cursor), key=lambda row: row[0]))
